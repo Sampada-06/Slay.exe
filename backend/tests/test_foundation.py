@@ -50,8 +50,13 @@ def test_idempotent_csv_import_and_seed(tmp_path: Path) -> None:
 
 def test_health_and_jwt_auth_flow(tmp_path: Path) -> None:
     _, SessionCls = _make_test_session(tmp_path)
+    test_passwords = {
+        "citizen": "test-citizen-pass",
+        "officer": "test-officer-pass",
+        "admin": "test-admin-pass",
+    }
     with SessionCls() as db:
-        run_import(db=db)
+        run_import(db=db, seed_passwords=test_passwords)
 
     def override_get_db():
         db = SessionCls()
@@ -70,9 +75,9 @@ def test_health_and_jwt_auth_flow(tmp_path: Path) -> None:
 
         # Valid logins for citizen, officer, admin
         for mobile, password, expected_role in [
-            ("9000000001", "citizen123", "citizen"),
-            ("9000000002", "officer123", "officer"),
-            ("9000000003", "admin123", "admin"),
+            ("9000000001", test_passwords["citizen"], "citizen"),
+            ("9000000002", test_passwords["officer"], "officer"),
+            ("9000000003", test_passwords["admin"], "admin"),
         ]:
             resp = client.post("/api/auth/login", json={"mobile": mobile, "password": password})
             assert resp.status_code == 200, resp.text

@@ -47,10 +47,17 @@ uvicorn backend.app.main:app --reload --port 8000
 - Dev-only LLM + Langfuse test: `POST http://localhost:8000/debug/llm-test`
 - JWT Login: `POST http://localhost:8000/api/auth/login`
 
-Demo seeded accounts (synthetic, non-operational mobiles):
-- **Citizen**: `9000000001` / `citizen123`
-- **Officer**: `9000000002` / `officer123`
-- **Admin**: `9000000003` / `admin123`
+Demo seeded accounts (synthetic, non-operational mobiles; passwords come from `.env` via `SEED_CITIZEN_PASSWORD`, `SEED_OFFICER_PASSWORD`, `SEED_ADMIN_PASSWORD` — never hardcoded in source control; if unset, ephemeral random passwords are generated on seed):
+- **Citizen**: mobile `9000000001` (`SEED_CITIZEN_PASSWORD`)
+- **Officer**: mobile `9000000002` (`SEED_OFFICER_PASSWORD`)
+- **Admin**: mobile `9000000003` (`SEED_ADMIN_PASSWORD`)
+
+### Offline Mode & HuggingFace Embedding Cache
+`scripts/build_vector_store.py` uses the local multilingual model `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` (no paid embedding API calls). After the first download, HuggingFace caches the weights locally at:
+- **Windows**: `%USERPROFILE%\.cache\huggingface\hub\models--sentence-transformers--paraphrase-multilingual-MiniLM-L12-v2`
+- **Linux / macOS**: `~/.cache/huggingface/hub/models--sentence-transformers--paraphrase-multilingual-MiniLM-L12-v2`
+
+You can override the cache root with the `HF_HOME` environment variable. Once cached, embeddings work completely offline by setting `HF_HUB_OFFLINE=1` (and `TRANSFORMERS_OFFLINE=1`).
 
 ### 5. Run Frontend
 ```powershell

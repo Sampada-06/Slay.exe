@@ -18,10 +18,13 @@ class Settings(BaseSettings):
     jwt_secret: str = "dev-insecure-secret-change-in-env"
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 60 * 24
+    seed_citizen_password: str = ""
+    seed_officer_password: str = ""
+    seed_admin_password: str = ""
 
     # Central LLM Manager
     llm_primary: str = "gemini:gemini-2.5-flash"
-    llm_secondary: str = "groq:llama-3.3-70b-versatile"
+    llm_secondary: str = "groq:openai/gpt-oss-20b"
     llm_tertiary: str = "openrouter:google/gemini-2.0-flash-001"
     gemini_api_key: str = ""
     groq_api_key: str = ""

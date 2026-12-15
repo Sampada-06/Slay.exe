@@ -1,37 +1,49 @@
+import logging
+import secrets
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from backend.app.core.config import get_settings
 from backend.app.core.security import hash_password
 from backend.app.models.models import Department, User
 
+logger = logging.getLogger("complain_solver.seed")
 
 DEFAULT_SEED_USERS = [
     {
         "name": "Asha Patil (Demo Citizen)",
         "mobile": "9000000001",
-        "password": "citizen123",
         "role": "citizen",
+        "env_attr": "seed_citizen_password",
         "department_id": None,
     },
     {
         "name": "Rajesh Deshmukh (Demo Officer)",
         "mobile": "9000000002",
-        "password": "officer123",
         "role": "officer",
+        "env_attr": "seed_officer_password",
         "department_id": "D001",
     },
     {
         "name": "Meera Kulkarni (Demo Admin)",
         "mobile": "9000000003",
-        "password": "admin123",
         "role": "admin",
+        "env_attr": "seed_admin_password",
         "department_id": None,
     },
 ]
 
 
-def seed_default_users(db: Session) -> dict[str, int]:
-    """Idempotently seed one citizen, one officer, and one admin."""
+def seed_default_users(db: Session, passwords: dict[str, str] | None = None) -> dict[str, int]:
+    """Idempotently seed one citizen, one officer, and one admin.
+
+    Passwords are read from .env (SEED_CITIZEN_PASSWORD, SEED_OFFICER_PASSWORD,
+    SEED_ADMIN_PASSWORD) or an explicit `passwords` dict (for tests). If an env
+    variable is blank, a random ephemeral password is generated so no credentials
+    are ever hardcoded in source control.
+    """
+    settings = get_settings()
     inserted = 0
     skipped = 0
     for item in DEFAULT_SEED_USERS:
@@ -40,17 +52,26 @@ def seed_default_users(db: Session) -> dict[str, int]:
             skipped += 1
             continue
 
+        role = item["role"]
+        raw_password = (passwords or {}).get(role) or getattr(settings, item["env_attr"], "").strip()
+        if not raw_password:
+            raw_password = secrets.token_urlsafe(12)
+            logger.warning(
+                "No %s set in .env; generated an ephemeral password for demo %s (%s). Set it in .env to use a fixed local login.",
+                item["env_attr"].upper(),
+                role,
+                item["mobile"],
+            )
+
         dept_id = item["department_id"]
-        if dept_id is not None:
-            dept_exists = db.get(Department, dept_id)
-            if dept_exists is None:
-                dept_id = None
+        if dept_id is not None and db.get(Department, dept_id) is None:
+            dept_id = None
 
         user = User(
             name=item["name"],
             mobile=item["mobile"],
-            password_hash=hash_password(item["password"]),
-            role=item["role"],
+            password_hash=hash_password(raw_password),
+            role=role,
             department_id=dept_id,
             is_active=True,
         )

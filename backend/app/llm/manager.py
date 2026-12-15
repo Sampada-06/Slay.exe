@@ -321,7 +321,7 @@ def parse_provider_spec(spec: str, settings: Settings) -> BaseLLMProvider | None
         return OpenAICompatibleProvider(
             provider_name="groq",
             base_url="https://api.groq.com/openai/v1",
-            model=model or "llama-3.3-70b-versatile",
+            model=model or "openai/gpt-oss-20b",
             api_key=settings.groq_api_key,
             timeout=settings.llm_timeout_seconds,
         )

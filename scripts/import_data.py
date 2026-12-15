@@ -146,7 +146,11 @@ def import_categories(db: Session, csv_path: Path) -> dict[str, int]:
     return {"csv_rows": len(rows), "inserted": inserted, "updated": updated, "db_total": total}
 
 
-def run_import(db: Session | None = None, raw_dir: Path | None = None) -> dict[str, dict[str, int]]:
+def run_import(
+    db: Session | None = None,
+    raw_dir: Path | None = None,
+    seed_passwords: dict[str, str] | None = None,
+) -> dict[str, dict[str, int]]:
     raw = raw_dir or (PROJECT_ROOT / "data" / "raw")
     owns_session = db is None
     if owns_session:
@@ -155,7 +159,7 @@ def run_import(db: Session | None = None, raw_dir: Path | None = None) -> dict[s
     try:
         dept_report = import_departments(db, raw / "department_directory.csv")
         cat_report = import_categories(db, raw / "grievance_category_master.csv")
-        user_report = seed_default_users(db)
+        user_report = seed_default_users(db, passwords=seed_passwords)
         user_total = db.execute(select(func.count()).select_from(User)).scalar_one()
         user_report["db_total"] = user_total
         return {
