@@ -1,0 +1,547 @@
+"""Grievance intake, submission, workflow, status transitions, and real DB dashboard endpoints."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any
+import uuid
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from backend.app.agents.action import (
+    InvalidStatusTransitionError,
+    dispatch_webhook,
+    transition_grievance_status,
+)
+from backend.app.agents.graph import run_grievance_pipeline
+from backend.app.agents.intake import run_intake_turn
+from backend.app.api.auth import get_current_user
+from backend.app.db.session import SessionLocal, get_db
+from backend.app.llm.manager import LLMError, LLMManager
+from backend.app.models.models import (
+    AuditLog,
+    Department,
+    Dispute,
+    Escalation,
+    Grievance,
+    GrievanceCategory,
+    Incident,
+    Notification,
+    StatusHistory,
+    User,
+)
+from backend.app.services.observability import get_langfuse_client, redact_pii
+
+router = APIRouter(prefix="/api", tags=["grievances"])
+
+AI_ESTIMATE_DISCLAIMER = (
+    "AI summaries, confidence scores, and SLA breach risk scores are decision-support estimates, not verified facts."
+)
+
+
+class ChatMessage(BaseModel):
+    role: str = Field(..., pattern="^(user|assistant)$")
+    content: str = Field(..., min_length=1, max_length=4000)
+
+
+class IntakeTurnRequest(BaseModel):
+    messages: list[ChatMessage] = Field(..., min_length=1)
+
+
+class CreateGrievanceRequest(BaseModel):
+    complaint_text: str = Field(..., min_length=5, max_length=4000)
+    language: str = Field(default="en", pattern="^(en|hi|mr)$")
+    category_id: str | None = None
+    broad_location_taluka: str | None = None
+    broad_location_locality: str | None = None
+    urgency: str | None = Field(default="MEDIUM", pattern="^(LOW|MEDIUM|HIGH|CRITICAL)$")
+    affected_population: str | None = Field(
+        default="INDIVIDUAL", pattern="^(INDIVIDUAL|HOUSEHOLD|LOCALITY|COMMUNITY_WIDE)$"
+    )
+    sentiment: str | None = None
+    ai_summary: str | None = None
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    confirmed: bool = Field(
+        default=False,
+        description="Must be True: citizen must explicitly confirm before final submission.",
+    )
+    run_async: bool = False
+
+
+class StatusUpdateRequest(BaseModel):
+    to_status: str
+    reason: str = Field(..., min_length=3, max_length=1000)
+    resolution_text: str | None = None
+
+
+class DisputeRequest(BaseModel):
+    reason: str = Field(..., min_length=3, max_length=1000)
+
+
+def _serialize_grievance(g: Grievance, db: Session) -> dict[str, Any]:
+    incident_code = None
+    if g.incident_id is not None:
+        inc = db.get(Incident, g.incident_id)
+        if inc is not None:
+            incident_code = inc.incident_code
+    return {
+        "id": g.id,
+        "grievance_code": g.grievance_code,
+        "citizen_id": g.citizen_id,
+        "complaint_text": g.complaint_text,
+        "language": g.language,
+        "category_id": g.category_id,
+        "department_id": g.department_id,
+        "broad_location_taluka": g.broad_location_taluka,
+        "broad_location_locality": g.broad_location_locality,
+        "status": g.status,
+        "priority": g.priority,
+        "priority_score": g.priority_score,
+        "urgency": g.urgency,
+        "sensitive": g.sensitive,
+        "identity_hiding": g.identity_hiding,
+        "ai_status": g.ai_status,
+        "sentiment": g.sentiment,
+        "ai_summary": g.ai_summary,
+        "draft_resolution": g.draft_resolution,
+        "resolution_text": g.resolution_text,
+        "confidence": g.confidence,
+        "policy_decision": g.policy_decision,
+        "policy_rule": g.policy_rule,
+        "incident_id": g.incident_id,
+        "incident_code": incident_code,
+        "sla_days": g.sla_days,
+        "sla_deadline": g.sla_deadline.isoformat() if g.sla_deadline else None,
+        "breach_risk_score": g.breach_risk_score,
+        "breach_risk_reason": g.breach_risk_reason,
+        "trace_id": g.trace_id,
+        "ai_disclaimer": AI_ESTIMATE_DISCLAIMER,
+        "created_at": g.created_at.isoformat() if g.created_at else None,
+        "updated_at": g.updated_at.isoformat() if g.updated_at else None,
+        "resolved_at": g.resolved_at.isoformat() if g.resolved_at else None,
+    }
+
+
+def _run_pipeline_in_background(grievance_id: int, affected_population: str | None) -> None:
+    with SessionLocal() as bg_db:
+        g = bg_db.get(Grievance, grievance_id)
+        if g is not None:
+            run_grievance_pipeline(
+                bg_db,
+                g,
+                affected_population=affected_population,
+                send_webhook_http=True,
+            )
+
+
+@router.get("/categories")
+def list_categories(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    cats = db.execute(select(GrievanceCategory).order_by(GrievanceCategory.category_id)).scalars().all()
+    return [
+        {
+            "category_id": c.category_id,
+            "category": c.category,
+            "subcategory": c.subcategory,
+            "responsible_department_id": c.responsible_department_id,
+            "responsible_department": c.responsible_department,
+            "sla_days": c.sla_days,
+            "sensitive": c.sensitive,
+            "identity_hiding": c.identity_hiding,
+            "default_priority": c.default_priority,
+            "auto_resolution_allowed": c.auto_resolution_allowed,
+        }
+        for c in cats
+    ]
+
+
+@router.get("/departments")
+def list_departments(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    depts = db.execute(select(Department).order_by(Department.department_id)).scalars().all()
+    return [
+        {
+            "department_id": d.department_id,
+            "department_name": d.department_name,
+            "service_scope": d.service_scope,
+            "jurisdiction_type": d.jurisdiction_type,
+            "is_real_contact": d.is_real_contact,
+        }
+        for d in depts
+    ]
+
+
+@router.post("/intake/turn")
+def intake_turn(body: IntakeTurnRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """One conversational intake turn. Extracts structured draft; NEVER submits without confirmation."""
+    conv = [{"role": m.role, "content": m.content} for m in body.messages]
+    lf = get_langfuse_client()
+    trace_id: str | None = None
+    trace_url: str | None = None
+
+    try:
+        mgr = LLMManager()
+        if lf is not None:
+            with lf.start_as_current_span(name="intake_turn", input=redact_pii({"messages": conv})):
+                draft, llm_res = run_intake_turn(conv, db, llm_manager=mgr)
+                lf.update_current_trace(
+                    name="intake_turn",
+                    output=redact_pii(draft.model_dump()),
+                    tags=["intake", draft.language],
+                    public=True,
+                )
+                trace_id = lf.get_current_trace_id()
+                trace_url = lf.get_trace_url(trace_id=trace_id)
+            lf.flush()
+        else:
+            draft, llm_res = run_intake_turn(conv, db, llm_manager=mgr)
+    except LLMError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Intake LLM temporarily unavailable; you may submit directly for human review ({exc})",
+        ) from exc
+
+    return {
+        "draft": draft.model_dump(),
+        "provider": llm_res.provider,
+        "model": llm_res.model,
+        "latency_ms": llm_res.latency_ms,
+        "fallback_used": llm_res.fallback_used,
+        "trace_id": trace_id,
+        "trace_url": trace_url,
+        "ai_disclaimer": AI_ESTIMATE_DISCLAIMER,
+    }
+
+
+@router.post("/grievances", status_code=status.HTTP_201_CREATED)
+def create_grievance(
+    body: CreateGrievanceRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Create a confirmed grievance (saved to DB first!) and execute the LangGraph pipeline."""
+    if not body.confirmed:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Explicit citizen confirmation (confirmed=true) is required before final submission.",
+        )
+
+    code = f"GRV-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
+    grievance = Grievance(
+        grievance_code=code,
+        citizen_id=current_user.id,
+        complaint_text=body.complaint_text.strip(),
+        language=body.language,
+        category_id=body.category_id,
+        broad_location_taluka=body.broad_location_taluka,
+        broad_location_locality=body.broad_location_locality,
+        status="SUBMITTED",
+        urgency=body.urgency,
+        sentiment=body.sentiment,
+        ai_summary=body.ai_summary or body.complaint_text.strip()[:240],
+        confidence=body.confidence,
+        ai_status="PENDING",
+    )
+    db.add(grievance)
+    db.flush()
+
+    db.add(
+        StatusHistory(
+            grievance_id=grievance.id,
+            from_status=None,
+            to_status="SUBMITTED",
+            actor=f"user:{current_user.id}",
+            reason="Citizen confirmed and submitted grievance.",
+        )
+    )
+    db.commit()
+    db.refresh(grievance)
+
+    if body.run_async:
+        background_tasks.add_task(_run_pipeline_in_background, grievance.id, body.affected_population)
+        return {"grievance": _serialize_grievance(grievance, db), "pipeline": {"status": "QUEUED"}}
+
+    pipeline_result = run_grievance_pipeline(
+        db,
+        grievance,
+        affected_population=body.affected_population,
+        send_webhook_http=False,
+    )
+    db.refresh(grievance)
+    return {
+        "grievance": _serialize_grievance(grievance, db),
+        "pipeline": pipeline_result,
+    }
+
+
+@router.get("/grievances")
+def list_grievances(
+    status_filter: str | None = Query(default=None, alias="status"),
+    department_id: str | None = None,
+    sensitive: bool | None = None,
+    mine: bool = False,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    stmt = select(Grievance).order_by(Grievance.created_at.desc())
+    if current_user.role == "citizen" or mine:
+        stmt = stmt.where(Grievance.citizen_id == current_user.id)
+    if status_filter:
+        stmt = stmt.where(Grievance.status == status_filter)
+    if department_id:
+        stmt = stmt.where(Grievance.department_id == department_id)
+    if sensitive is not None:
+        stmt = stmt.where(Grievance.sensitive.is_(sensitive))
+
+    rows = db.execute(stmt.limit(200)).scalars().all()
+    return [_serialize_grievance(g, db) for g in rows]
+
+
+@router.get("/grievances/{grievance_code}")
+def get_grievance_detail(
+    grievance_code: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    g = db.execute(select(Grievance).where(Grievance.grievance_code == grievance_code)).scalar_one_or_none()
+    if g is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Grievance not found")
+    if current_user.role == "citizen" and g.citizen_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+
+    history = (
+        db.execute(
+            select(StatusHistory).where(StatusHistory.grievance_id == g.id).order_by(StatusHistory.created_at.asc())
+        )
+        .scalars()
+        .all()
+    )
+    audits = (
+        db.execute(select(AuditLog).where(AuditLog.grievance_id == g.id).order_by(AuditLog.timestamp.asc()))
+        .scalars()
+        .all()
+    )
+    escalations = (
+        db.execute(select(Escalation).where(Escalation.grievance_id == g.id).order_by(Escalation.created_at.asc()))
+        .scalars()
+        .all()
+    )
+    disputes = (
+        db.execute(select(Dispute).where(Dispute.grievance_id == g.id).order_by(Dispute.created_at.asc()))
+        .scalars()
+        .all()
+    )
+
+    return {
+        "grievance": _serialize_grievance(g, db),
+        "status_history": [
+            {
+                "from_status": h.from_status,
+                "to_status": h.to_status,
+                "actor": h.actor,
+                "reason": h.reason,
+                "created_at": h.created_at.isoformat(),
+            }
+            for h in history
+        ],
+        "audit_logs": [
+            {
+                "actor": a.actor,
+                "action": a.action,
+                "model": a.model,
+                "confidence": a.confidence,
+                "timestamp": a.timestamp.isoformat(),
+                "reasoning": a.reasoning,
+                "metadata": a.metadata_json,
+            }
+            for a in audits
+        ],
+        "escalations": [
+            {
+                "id": e.id,
+                "reason": e.reason,
+                "risk_score": e.risk_score,
+                "escalated_by": e.escalated_by,
+                "status": e.status,
+                "created_at": e.created_at.isoformat(),
+            }
+            for e in escalations
+        ],
+        "disputes": [
+            {
+                "id": d.id,
+                "reason": d.reason,
+                "status": d.status,
+                "created_at": d.created_at.isoformat(),
+            }
+            for d in disputes
+        ],
+    }
+
+
+@router.post("/grievances/{grievance_code}/confirm")
+def confirm_resolution(
+    grievance_code: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Citizen confirms resolution -> moves RESOLUTION_SUBMITTED -> RESOLVED -> CLOSED."""
+    g = db.execute(select(Grievance).where(Grievance.grievance_code == grievance_code)).scalar_one_or_none()
+    if g is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Grievance not found")
+    if current_user.role == "citizen" and g.citizen_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+
+    actor = f"user:{current_user.id}"
+    try:
+        if g.status == "RESOLUTION_SUBMITTED":
+            g.resolution_text = g.resolution_text or g.draft_resolution
+            transition_grievance_status(db, g, "RESOLVED", actor=actor, reason="Citizen confirmed resolution.")
+        transition_grievance_status(db, g, "CLOSED", actor=actor, reason="Closed upon citizen confirmation.")
+    except InvalidStatusTransitionError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    db.add(
+        AuditLog(
+            grievance_id=g.id,
+            actor=actor,
+            action="citizen_confirm_resolution",
+            model=None,
+            confidence=None,
+            timestamp=datetime.now(timezone.utc),
+            reasoning="Citizen confirmed resolution and closed grievance.",
+        )
+    )
+    db.commit()
+    db.refresh(g)
+    return {"grievance": _serialize_grievance(g, db)}
+
+
+@router.post("/grievances/{grievance_code}/dispute")
+def dispute_resolution(
+    grievance_code: str,
+    body: DisputeRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Citizen disputes a resolution -> DISPUTED -> automatically REOPENED for human review."""
+    g = db.execute(select(Grievance).where(Grievance.grievance_code == grievance_code)).scalar_one_or_none()
+    if g is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Grievance not found")
+    if current_user.role == "citizen" and g.citizen_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+
+    actor = f"user:{current_user.id}"
+    try:
+        transition_grievance_status(db, g, "DISPUTED", actor=actor, reason=f"Citizen disputed: {body.reason}")
+        transition_grievance_status(
+            db, g, "REOPENED", actor="AI_SYSTEM", reason="Automatically reopened upon citizen dispute."
+        )
+    except InvalidStatusTransitionError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    dispute = Dispute(grievance_id=g.id, citizen_id=current_user.id, reason=body.reason, status="OPEN")
+    db.add(dispute)
+    db.add(
+        AuditLog(
+            grievance_id=g.id,
+            actor=actor,
+            action="citizen_dispute_resolution",
+            model=None,
+            confidence=None,
+            timestamp=datetime.now(timezone.utc),
+            reasoning=f"Citizen disputed resolution: {body.reason}; case automatically reopened.",
+        )
+    )
+    dispatch_webhook(
+        db,
+        grievance=g,
+        event_type="grievance.disputed_reopened",
+        payload={"grievance_code": g.grievance_code, "reason": body.reason, "status": g.status},
+        send_http=False,
+    )
+    db.commit()
+    db.refresh(g)
+    return {"grievance": _serialize_grievance(g, db), "dispute_id": dispute.id}
+
+
+@router.patch("/grievances/{grievance_code}/status")
+def officer_update_status(
+    grievance_code: str,
+    body: StatusUpdateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Officer/Admin validated status update (logs human user ID)."""
+    if current_user.role not in {"officer", "admin"}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Officer or Admin role required")
+
+    g = db.execute(select(Grievance).where(Grievance.grievance_code == grievance_code)).scalar_one_or_none()
+    if g is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Grievance not found")
+
+    actor = f"user:{current_user.id}"
+    try:
+        transition_grievance_status(db, g, body.to_status, actor=actor, reason=body.reason)
+    except InvalidStatusTransitionError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    if body.resolution_text:
+        g.resolution_text = body.resolution_text
+
+    db.add(
+        AuditLog(
+            grievance_id=g.id,
+            actor=actor,
+            action=f"officer_status_update:{body.to_status}",
+            model=None,
+            confidence=None,
+            timestamp=datetime.now(timezone.utc),
+            reasoning=body.reason,
+        )
+    )
+    db.commit()
+    db.refresh(g)
+    return {"grievance": _serialize_grievance(g, db)}
+
+
+@router.get("/dashboard/stats")
+def dashboard_stats(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """100% real database aggregations (no fake stats)."""
+    if current_user.role not in {"officer", "admin"}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Officer or Admin role required")
+
+    total = int(db.execute(select(func.count()).select_from(Grievance)).scalar_one())
+    by_status = {
+        row[0]: int(row[1])
+        for row in db.execute(select(Grievance.status, func.count()).group_by(Grievance.status)).all()
+    }
+    sensitive_count = int(
+        db.execute(select(func.count()).select_from(Grievance).where(Grievance.sensitive.is_(True))).scalar_one()
+    )
+    open_escalations = int(
+        db.execute(select(func.count()).select_from(Escalation).where(Escalation.status == "OPEN")).scalar_one()
+    )
+    total_incidents = int(db.execute(select(func.count()).select_from(Incident)).scalar_one())
+    dept_open_load = [
+        {"department_id": row[0], "open_count": int(row[1])}
+        for row in db.execute(
+            select(Grievance.department_id, func.count())
+            .where(Grievance.status.notin_(["RESOLVED", "CLOSED"]), Grievance.department_id.is_not(None))
+            .group_by(Grievance.department_id)
+            .order_by(func.count().desc())
+        ).all()
+    ]
+    return {
+        "total_grievances": total,
+        "by_status": by_status,
+        "sensitive_grievances": sensitive_count,
+        "open_escalations": open_escalations,
+        "duplicate_incidents": total_incidents,
+        "department_open_load": dept_open_load,
+    }

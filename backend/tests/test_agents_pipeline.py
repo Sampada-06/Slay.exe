@@ -1,0 +1,333 @@
+from pathlib import Path
+import json
+
+from fastapi.testclient import TestClient
+import pytest
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+
+from backend.app.agents.action import InvalidStatusTransitionError, transition_grievance_status
+from backend.app.agents.graph import run_grievance_pipeline
+from backend.app.agents.intake import run_intake_turn
+from backend.app.agents.policy import evaluate_policy
+from backend.app.agents.routing import route_grievance
+from backend.app.db.session import get_db, init_db
+from backend.app.llm.manager import BaseLLMProvider, LLMCallResult, LLMManager
+from backend.app.main import app
+from backend.app.models.models import AuditLog, Dispute, Grievance, GrievanceCategory, IncidentGrievance, StatusHistory
+from backend.app.services.vector_store import EmbeddingModelMismatchError, query_history_collection
+from scripts.import_data import run_import
+
+
+def _make_seeded_db(tmp_path: Path):
+    db_file = tmp_path / "test_phase2.db"
+    engine = create_engine(f"sqlite:///{db_file.as_posix()}", connect_args={"check_same_thread": False})
+    init_db(engine)
+    SessionCls = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    passwords = {"citizen": "cit-pass", "officer": "off-pass", "admin": "adm-pass"}
+    with SessionCls() as db:
+        run_import(db=db, seed_passwords=passwords)
+    return SessionCls, passwords
+
+
+def test_sensitive_cases_never_auto_close_dedicated(tmp_path: Path) -> None:
+    """NON-NEGOTIABLE: Every sensitive/identity-hiding category must NEVER auto-resolve or auto-close."""
+    SessionCls, _ = _make_seeded_db(tmp_path)
+    with SessionCls() as db:
+        sensitive_cats = (
+            db.execute(select(GrievanceCategory).where(GrievanceCategory.sensitive.is_(True)))
+            .scalars()
+            .all()
+        )
+        assert len(sensitive_cats) == 5
+
+        for idx, cat in enumerate(sensitive_cats, start=1):
+            pol = evaluate_policy(db, category_id=cat.category_id, confidence=1.0, urgency="CRITICAL")
+            assert pol.decision == "HUMAN_REVIEW"
+            assert pol.sensitive is True
+            assert pol.auto_resolution_allowed is False
+            assert pol.rule_id == "POLICY_SENSITIVE_MANDATORY_HUMAN_REVIEW"
+
+            g = Grievance(
+                grievance_code=f"GRV-SENS-{idx}",
+                complaint_text=f"Confidential sensitive grievance for {cat.subcategory} in Bhokar.",
+                language="en",
+                category_id=cat.category_id,
+                broad_location_taluka="Bhokar",
+                status="SUBMITTED",
+                urgency="CRITICAL",
+                confidence=0.99,
+            )
+            db.add(g)
+            db.commit()
+            db.refresh(g)
+
+            result = run_grievance_pipeline(
+                db,
+                g,
+                embedding_model="sentence-transformers/all-MiniLM-L6-v2",
+                dev_english_only=True,
+                enable_langfuse=False,
+            )
+            db.refresh(g)
+            assert result["policy_decision"] == "HUMAN_REVIEW"
+            assert g.status not in {"RESOLUTION_SUBMITTED", "RESOLVED", "CLOSED"}
+            assert g.draft_resolution is None
+            assert g.sensitive is True
+
+
+def test_policy_low_confidence_and_unknown_category(tmp_path: Path) -> None:
+    SessionCls, _ = _make_seeded_db(tmp_path)
+    with SessionCls() as db:
+        low_conf = evaluate_policy(db, category_id="C001", confidence=0.50)
+        assert low_conf.decision == "HUMAN_REVIEW"
+        assert low_conf.rule_id == "POLICY_LOW_CONFIDENCE"
+
+        unknown = evaluate_policy(db, category_id="C999", confidence=0.99)
+        assert unknown.decision == "HUMAN_REVIEW"
+        assert unknown.rule_id == "POLICY_UNKNOWN_CATEGORY"
+
+        route = route_grievance(db, category_id="C999", broad_location_taluka="Bhokar")
+        assert route.department_id is None
+        assert route.needs_human_routing is True
+
+
+def test_vector_store_refuses_mismatched_embedding_model() -> None:
+    """Decision 1: Refuse to query a ChromaDB collection built with a different embedding model."""
+    with pytest.raises(EmbeddingModelMismatchError):
+        query_history_collection(
+            "pothole on main road",
+            top_k=3,
+            model_name="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+            collection_name="grievance_history_dev_english_only",
+        )
+
+
+def test_duplicate_grouping_preserves_individual_grievance_codes(tmp_path: Path) -> None:
+    """Two similar grievances in same taluka/window share a Root Incident ID without deleting/merging."""
+    SessionCls, _ = _make_seeded_db(tmp_path)
+    with SessionCls() as db:
+        g1 = Grievance(
+            grievance_code="GRV-DUP-1",
+            complaint_text="Huge potholes on the main road near Bhokar bus stand causing daily accidents.",
+            language="en",
+            category_id="C001",
+            broad_location_taluka="Bhokar",
+            broad_location_locality="Bhokar Town",
+            status="SUBMITTED",
+            urgency="HIGH",
+            confidence=0.92,
+        )
+        db.add(g1)
+        db.commit()
+        db.refresh(g1)
+
+        res1 = run_grievance_pipeline(
+            db,
+            g1,
+            embedding_model="sentence-transformers/all-MiniLM-L6-v2",
+            dev_english_only=True,
+            enable_langfuse=False,
+        )
+        assert res1["policy_decision"] == "AUTO_RESOLVE_ELIGIBLE"
+        assert res1["status"] == "RESOLUTION_SUBMITTED"  # AI never closes on its own!
+        assert res1["incident_code"] is None
+        assert len(res1["similar_cases"]) == 5
+
+        g2 = Grievance(
+            grievance_code="GRV-DUP-2",
+            complaint_text="Deep potholes on main road near Bhokar bus stand are causing accidents every day.",
+            language="en",
+            category_id="C001",
+            broad_location_taluka="Bhokar",
+            broad_location_locality="Bhokar Town",
+            status="SUBMITTED",
+            urgency="HIGH",
+            confidence=0.91,
+        )
+        db.add(g2)
+        db.commit()
+        db.refresh(g2)
+
+        res2 = run_grievance_pipeline(
+            db,
+            g2,
+            embedding_model="sentence-transformers/all-MiniLM-L6-v2",
+            dev_english_only=True,
+            enable_langfuse=False,
+        )
+        db.refresh(g1)
+        db.refresh(g2)
+
+        assert res2["incident_code"] is not None
+        assert g1.incident_id == g2.incident_id
+        # Both grievances keep their own reference numbers and rows!
+        assert g1.grievance_code == "GRV-DUP-1"
+        assert g2.grievance_code == "GRV-DUP-2"
+        links = db.execute(select(IncidentGrievance).where(IncidentGrievance.incident_id == g1.incident_id)).scalars().all()
+        assert len(links) == 2
+
+        # Verify mandatory AI_SYSTEM audit log format
+        audits = db.execute(select(AuditLog).where(AuditLog.grievance_id == g1.id)).scalars().all()
+        assert any(a.actor == "AI_SYSTEM" and a.reasoning and a.timestamp for a in audits)
+
+
+def test_status_transition_validation_and_confirm_dispute_api(tmp_path: Path) -> None:
+    SessionCls, passwords = _make_seeded_db(tmp_path)
+
+    def override_get_db():
+        db = SessionCls()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        client = TestClient(app)
+
+        # Login citizen & officer
+        cit_token = client.post(
+            "/api/auth/login", json={"mobile": "9000000001", "password": passwords["citizen"]}
+        ).json()["access_token"]
+        off_token = client.post(
+            "/api/auth/login", json={"mobile": "9000000002", "password": passwords["officer"]}
+        ).json()["access_token"]
+        cit_hdr = {"Authorization": f"Bearer {cit_token}"}
+        off_hdr = {"Authorization": f"Bearer {off_token}"}
+
+        # 1. Submitting without confirmed=True must be rejected (400)
+        unconfirmed = client.post(
+            "/api/grievances",
+            headers=cit_hdr,
+            json={
+                "complaint_text": "Broken footpath near Nanded station.",
+                "category_id": "C002",
+                "broad_location_taluka": "Nanded",
+                "confidence": 0.9,
+                "confirmed": False,
+            },
+        )
+        assert unconfirmed.status_code == 400
+
+        # 2. Confirmed routine grievance -> RESOLUTION_SUBMITTED, then citizen confirms -> CLOSED
+        created1 = client.post(
+            "/api/grievances",
+            headers=cit_hdr,
+            json={
+                "complaint_text": "Broken footpath near Nanded station.",
+                "category_id": "C002",
+                "broad_location_taluka": "Nanded",
+                "confidence": 0.92,
+                "confirmed": True,
+            },
+        )
+        assert created1.status_code == 201, created1.text
+        code1 = created1.json()["grievance"]["grievance_code"]
+        assert created1.json()["grievance"]["status"] == "RESOLUTION_SUBMITTED"
+
+        confirmed = client.post(f"/api/grievances/{code1}/confirm", headers=cit_hdr)
+        assert confirmed.status_code == 200
+        assert confirmed.json()["grievance"]["status"] == "CLOSED"
+
+        # 3. Confirmed routine grievance -> RESOLUTION_SUBMITTED, then citizen disputes -> DISPUTED -> auto REOPENED
+        created2 = client.post(
+            "/api/grievances",
+            headers=cit_hdr,
+            json={
+                "complaint_text": "Streetlight not working near Ardhapur market.",
+                "category_id": "C005",
+                "broad_location_taluka": "Ardhapur",
+                "confidence": 0.90,
+                "confirmed": True,
+            },
+        )
+        assert created2.status_code == 201
+        code2 = created2.json()["grievance"]["grievance_code"]
+        assert created2.json()["grievance"]["status"] == "RESOLUTION_SUBMITTED"
+
+        disputed = client.post(
+            f"/api/grievances/{code2}/dispute",
+            headers=cit_hdr,
+            json={"reason": "The streetlight is still completely off at night."},
+        )
+        assert disputed.status_code == 200
+        assert disputed.json()["grievance"]["status"] == "REOPENED"
+
+        # 4. Officer invalid transition (REOPENED -> CLOSED directly) rejected with 409
+        bad_trans = client.patch(
+            f"/api/grievances/{code2}/status",
+            headers=off_hdr,
+            json={"to_status": "CLOSED", "reason": "Trying invalid direct close"},
+        )
+        assert bad_trans.status_code == 409
+
+        # 5. Real DB dashboard stats
+        stats = client.get("/api/dashboard/stats", headers=off_hdr)
+        assert stats.status_code == 200
+        assert stats.json()["total_grievances"] == 2
+        assert stats.json()["by_status"]["CLOSED"] == 1
+        assert stats.json()["by_status"]["REOPENED"] == 1
+    finally:
+        app.dependency_overrides.clear()
+
+
+class CaptureThinkingProvider(BaseLLMProvider):
+    provider_name = "gemini"
+
+    def __init__(self, payload: dict) -> None:
+        super().__init__(model="gemini-2.5-flash")
+        self.payload = payload
+        self.seen_thinking_budget = "NOT_SET"
+
+    def generate(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        temperature: float = 0.2,
+        json_mode: bool = False,
+        thinking_budget: int | None = None,
+    ) -> LLMCallResult:
+        self.seen_thinking_budget = thinking_budget
+        return LLMCallResult(
+            text=json.dumps(self.payload),
+            provider="gemini",
+            model=self.model,
+            prompt_tokens=20,
+            completion_tokens=20,
+            total_tokens=40,
+            latency_ms=50.0,
+        )
+
+
+def test_intake_sets_thinking_budget_zero_and_never_invents_location(tmp_path: Path) -> None:
+    SessionCls, _ = _make_seeded_db(tmp_path)
+    fake = CaptureThinkingProvider(
+        {
+            "language": "mr",
+            "category_id": "C001",
+            "category": "Roads and Infrastructure",
+            "subcategory": "Potholes / damaged roads",
+            "description": "Large potholes on road",
+            "broad_location_taluka": "InventedCityNotInNanded",
+            "broad_location_locality": None,
+            "urgency": "HIGH",
+            "affected_population": "LOCALITY",
+            "sentiment": "FRUSTRATED",
+            "missing_details": [],
+            "confidence": 0.88,
+            "ready_for_confirmation": True,
+            "reply": "कृपया तुमचा तालुका आणि गावाचे नाव सांगा.",
+        }
+    )
+    mgr = LLMManager(providers=[fake], cache_enabled=False, cache_dir=tmp_path)
+    with SessionCls() as db:
+        draft, _ = run_intake_turn(
+            [{"role": "user", "content": "आमच्या रस्त्यावर खूप खड्डे आहेत"}],
+            db,
+            llm_manager=mgr,
+        )
+    assert fake.seen_thinking_budget == 0
+    assert draft.broad_location_taluka is None  # Invalid/invented taluka stripped!
+    assert draft.ready_for_confirmation is False
+    assert any("location" in m.lower() for m in draft.missing_details)

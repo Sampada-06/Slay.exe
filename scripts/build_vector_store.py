@@ -12,13 +12,12 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-import chromadb
-from sentence_transformers import SentenceTransformer
+from backend.app.services.vector_store import (
+    encode_texts,
+    get_or_create_history_collection,
+    query_history_collection,
+)
 
-from backend.app.core.config import get_settings
-
-
-COLLECTION_NAME = "grievance_history"
 
 EXPECTED_HISTORY_COLS = [
     "grievance_id",
@@ -56,12 +55,11 @@ def build_vector_store(
     csv_path: Path | None = None,
     chroma_dir: str | None = None,
     model_name: str | None = None,
+    collection_name: str | None = None,
+    dev_english_only: bool = False,
     batch_size: int = 128,
 ) -> dict[str, Any]:
-    settings = get_settings()
     src = csv_path or (PROJECT_ROOT / "data" / "raw" / "mock_grievance_history.csv")
-    persist_dir = chroma_dir or settings.chroma_dir
-    embed_model_name = model_name or settings.embedding_model
 
     with open(src, "r", encoding="utf-8-sig", newline="") as f:
         reader = csv.DictReader(f)
@@ -71,14 +69,12 @@ def build_vector_store(
             )
         rows = list(reader)
 
-    Path(persist_dir).mkdir(parents=True, exist_ok=True)
-    client = chromadb.PersistentClient(path=persist_dir)
-    collection = client.get_or_create_collection(
-        name=COLLECTION_NAME,
-        metadata={"hnsw:space": "cosine"},
+    collection, model_id, col_name = get_or_create_history_collection(
+        chroma_dir=chroma_dir,
+        model_name=model_name,
+        collection_name=collection_name,
+        dev_english_only=dev_english_only,
     )
-
-    model = SentenceTransformer(embed_model_name)
 
     ids: list[str] = []
     documents: list[str] = []
@@ -113,7 +109,7 @@ def build_vector_store(
     for start in range(0, len(rows), batch_size):
         end = start + batch_size
         batch_docs = documents[start:end]
-        batch_embeds = model.encode(batch_docs, normalize_embeddings=True).tolist()
+        batch_embeds = encode_texts(batch_docs, model_id)
         collection.upsert(
             ids=ids[start:end],
             embeddings=batch_embeds,
@@ -121,68 +117,43 @@ def build_vector_store(
             metadatas=metadatas[start:end],
         )
 
-    total_count = collection.count()
     return {
         "csv_rows": len(rows),
-        "collection_name": COLLECTION_NAME,
-        "collection_count": total_count,
-        "embedding_model": embed_model_name,
-        "chroma_dir": persist_dir,
+        "collection_name": col_name,
+        "collection_metadata": collection.metadata,
+        "collection_count": collection.count(),
+        "embedding_model": model_id,
     }
-
-
-def query_vector_store(
-    query_text: str,
-    top_k: int = 5,
-    chroma_dir: str | None = None,
-    model_name: str | None = None,
-) -> list[dict[str, Any]]:
-    settings = get_settings()
-    persist_dir = chroma_dir or settings.chroma_dir
-    embed_model_name = model_name or settings.embedding_model
-
-    client = chromadb.PersistentClient(path=persist_dir)
-    collection = client.get_collection(name=COLLECTION_NAME)
-    model = SentenceTransformer(embed_model_name)
-    query_embedding = model.encode([query_text], normalize_embeddings=True).tolist()
-
-    results = collection.query(
-        query_embeddings=query_embedding,
-        n_results=top_k,
-        include=["documents", "metadatas", "distances"],
-    )
-
-    hits: list[dict[str, Any]] = []
-    for idx in range(len(results["ids"][0])):
-        dist = float(results["distances"][0][idx])
-        hits.append(
-            {
-                "id": results["ids"][0][idx],
-                "similarity": round(1.0 - dist, 4),
-                "document": results["documents"][0][idx],
-                "metadata": results["metadatas"][0][idx],
-            }
-        )
-    return hits
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Build or query the ChromaDB grievance history store.")
     parser.add_argument("--query", type=str, default=None, help="Optional query string to test top-k retrieval.")
     parser.add_argument("--top-k", type=int, default=5, help="Number of results to return for --query.")
+    parser.add_argument("--model", type=str, default=None, help="Override EMBEDDING_MODEL (HF name or local path).")
+    parser.add_argument(
+        "--dev-english-only",
+        action="store_true",
+        help="Build/query the dev-english-only collection (for Phase 2 plumbing only; never for Marathi/demo).",
+    )
     args = parser.parse_args()
 
     if args.query:
-        hits = query_vector_store(args.query, top_k=args.top_k)
+        hits = query_history_collection(
+            args.query,
+            top_k=args.top_k,
+            model_name=args.model,
+            dev_english_only=args.dev_english_only,
+        )
         print(f"=== Top {args.top_k} hits for query: {args.query} ===")
         for i, hit in enumerate(hits, start=1):
             meta = hit["metadata"]
             print(
                 f"{i}. [{hit['id']}] sim={hit['similarity']} | {meta['category']} / {meta['subcategory']} "
-                f"| {meta['broad_location_taluka']} | {hit['document'][:110]}"
+                f"| Taluka: {meta['broad_location_taluka']} | {hit['document'][:110]}"
             )
     else:
-        summary = build_vector_store()
+        summary = build_vector_store(model_name=args.model, dev_english_only=args.dev_english_only)
         print("=== Vector Store Build Report ===")
         for k, v in summary.items():
             print(f"  {k}: {v}")

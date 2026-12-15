@@ -12,6 +12,8 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from backend.app.api.auth import router as auth_router
+from backend.app.api.grievances import router as grievances_router
+from backend.app.api.webhooks import router as webhooks_router
 from backend.app.core.config import get_settings
 from backend.app.db.session import SessionLocal, get_db, init_db
 from backend.app.llm.manager import LLMExhaustedError, LLMManager
@@ -53,6 +55,8 @@ app.add_middleware(
 )
 
 app.include_router(auth_router)
+app.include_router(grievances_router)
+app.include_router(webhooks_router)
 
 
 class LLMTestRequest(BaseModel):

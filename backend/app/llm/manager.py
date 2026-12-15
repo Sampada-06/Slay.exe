@@ -100,6 +100,7 @@ class BaseLLMProvider(ABC):
         *,
         temperature: float = 0.2,
         json_mode: bool = False,
+        thinking_budget: int | None = None,
     ) -> LLMCallResult:
         raise NotImplementedError
 
@@ -117,6 +118,7 @@ class GeminiProvider(BaseLLMProvider):
         *,
         temperature: float = 0.2,
         json_mode: bool = False,
+        thinking_budget: int | None = None,
     ) -> LLMCallResult:
         if not self.api_key:
             raise AuthenticationError("GEMINI_API_KEY is not configured")
@@ -132,14 +134,18 @@ class GeminiProvider(BaseLLMProvider):
                 gemini_role = "model" if role == "assistant" else "user"
                 contents.append({"role": gemini_role, "parts": [{"text": content}]})
 
+        gen_config: dict[str, Any] = {"temperature": temperature}
+        if json_mode:
+            gen_config["responseMimeType"] = "application/json"
+        if thinking_budget is not None:
+            gen_config["thinkingConfig"] = {"thinkingBudget": thinking_budget}
+
         payload: dict[str, Any] = {
             "contents": contents,
-            "generationConfig": {"temperature": temperature},
+            "generationConfig": gen_config,
         }
         if system_parts:
             payload["systemInstruction"] = {"parts": system_parts}
-        if json_mode:
-            payload["generationConfig"]["responseMimeType"] = "application/json"
 
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
         start = time.perf_counter()
@@ -196,6 +202,7 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         *,
         temperature: float = 0.2,
         json_mode: bool = False,
+        thinking_budget: int | None = None,
     ) -> LLMCallResult:
         if not self.api_key:
             raise AuthenticationError(f"{self.provider_name.upper()}_API_KEY is not configured")
@@ -259,6 +266,7 @@ class OllamaProvider(BaseLLMProvider):
         *,
         temperature: float = 0.2,
         json_mode: bool = False,
+        thinking_budget: int | None = None,
     ) -> LLMCallResult:
         payload: dict[str, Any] = {
             "model": self.model,
@@ -445,6 +453,7 @@ class LLMManager:
         json_mode: bool = False,
         use_cache: bool | None = None,
         schema_name: str | None = None,
+        thinking_budget: int | None = None,
     ) -> LLMCallResult:
         should_cache = self.cache_enabled if use_cache is None else use_cache
         cache_key = self._cache_key(messages, temperature, json_mode, schema_name=schema_name)
@@ -471,7 +480,10 @@ class LLMManager:
             for attempt in range(self.max_retries + 1):
                 total_attempts += 1
                 try:
-                    result = provider.generate(messages, temperature=temperature, json_mode=json_mode)
+                    kwargs: dict[str, Any] = {"temperature": temperature, "json_mode": json_mode}
+                    if thinking_budget is not None:
+                        kwargs["thinking_budget"] = thinking_budget
+                    result = provider.generate(messages, **kwargs)
                     result.fallback_used = idx > 0
                     result.attempts = total_attempts
                     result.errors = list(errors)
@@ -526,6 +538,7 @@ class LLMManager:
         *,
         temperature: float = 0.1,
         use_cache: bool | None = None,
+        thinking_budget: int | None = None,
     ) -> tuple[TModel, LLMCallResult]:
         """Generate JSON validated against a Pydantic model with one automatic repair retry."""
         schema_json = json.dumps(response_model.model_json_schema(), ensure_ascii=False)
@@ -543,6 +556,7 @@ class LLMManager:
             json_mode=True,
             use_cache=use_cache,
             schema_name=response_model.__name__,
+            thinking_budget=thinking_budget,
         )
 
         try:
@@ -567,6 +581,7 @@ class LLMManager:
                 json_mode=True,
                 use_cache=False,
                 schema_name=f"{response_model.__name__}_repair",
+                thinking_budget=thinking_budget,
             )
             try:
                 parsed = response_model.model_validate_json(_extract_json_block(repair_result.text))
