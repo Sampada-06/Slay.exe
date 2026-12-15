@@ -1,0 +1,55 @@
+from functools import lru_cache
+from pathlib import Path
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=str(PROJECT_ROOT / ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    app_env: str = "development"
+    database_url: str = f"sqlite:///{(PROJECT_ROOT / 'complain_solver.db').as_posix()}"
+    jwt_secret: str = "dev-insecure-secret-change-in-env"
+    jwt_algorithm: str = "HS256"
+    jwt_expire_minutes: int = 60 * 24
+
+    # Central LLM Manager
+    llm_primary: str = "gemini:gemini-2.5-flash"
+    llm_secondary: str = "groq:llama-3.3-70b-versatile"
+    llm_tertiary: str = "openrouter:google/gemini-2.0-flash-001"
+    gemini_api_key: str = ""
+    groq_api_key: str = ""
+    openrouter_api_key: str = ""
+    ollama_base_url: str = "http://localhost:11434"
+    ollama_model: str = "llama3.2"
+    llm_cache: bool = True
+    llm_cache_dir: str = str(PROJECT_ROOT / ".llm_cache")
+    llm_timeout_seconds: float = 30.0
+    llm_max_retries: int = 2
+
+    # Vector store
+    chroma_dir: str = str(PROJECT_ROOT / "data" / "chroma")
+    embedding_model: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+
+    # Langfuse
+    langfuse_public_key: str = ""
+    langfuse_secret_key: str = ""
+    langfuse_host: str = "https://cloud.langfuse.com"
+
+    # Webhooks
+    webhook_url: str = "http://localhost:8000/api/webhooks/mock-receiver"
+
+    @property
+    def is_dev(self) -> bool:
+        return self.app_env.lower() in {"dev", "development", "local"}
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

@@ -1,0 +1,281 @@
+from datetime import datetime, timezone
+from typing import Any
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from backend.app.db.session import Base
+
+
+VALID_STATUSES: tuple[str, ...] = (
+    "SUBMITTED",
+    "VALIDATION_PENDING",
+    "ASSIGNED",
+    "IN_PROGRESS",
+    "RESOLUTION_SUBMITTED",
+    "RESOLVED",
+    "ESCALATED",
+    "DISPUTED",
+    "REOPENED",
+    "CLOSED",
+)
+
+ALLOWED_STATUS_TRANSITIONS: dict[str, set[str]] = {
+    "SUBMITTED": {"VALIDATION_PENDING", "ASSIGNED", "RESOLUTION_SUBMITTED", "ESCALATED"},
+    "VALIDATION_PENDING": {"ASSIGNED", "IN_PROGRESS", "RESOLUTION_SUBMITTED", "ESCALATED"},
+    "ASSIGNED": {"IN_PROGRESS", "RESOLUTION_SUBMITTED", "ESCALATED"},
+    "IN_PROGRESS": {"RESOLUTION_SUBMITTED", "RESOLVED", "ESCALATED"},
+    "RESOLUTION_SUBMITTED": {"RESOLVED", "DISPUTED", "ESCALATED"},
+    "RESOLVED": {"CLOSED", "DISPUTED"},
+    "DISPUTED": {"REOPENED"},
+    "REOPENED": {"ASSIGNED", "IN_PROGRESS", "ESCALATED", "RESOLUTION_SUBMITTED"},
+    "ESCALATED": {"ASSIGNED", "IN_PROGRESS", "RESOLUTION_SUBMITTED", "RESOLVED"},
+    "CLOSED": {"REOPENED"},
+}
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    mobile: Mapped[str] = mapped_column(String(20), unique=True, index=True, nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    role: Mapped[str] = mapped_column(String(20), nullable=False, index=True)  # citizen, officer, admin
+    department_id: Mapped[str | None] = mapped_column(
+        String(20), ForeignKey("departments.department_id"), nullable=True
+    )
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class Department(Base):
+    """Exact schema mapped from data/raw/department_directory.csv."""
+
+    __tablename__ = "departments"
+
+    department_id: Mapped[str] = mapped_column(String(20), primary_key=True)
+    department_name: Mapped[str] = mapped_column(String(200), unique=True, nullable=False)
+    service_scope: Mapped[str] = mapped_column(Text, nullable=False)
+    jurisdiction_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    jurisdiction_mapping: Mapped[str] = mapped_column(Text, nullable=False)
+    contact_email_demo: Mapped[str] = mapped_column(String(200), nullable=False)
+    contact_channel: Mapped[str] = mapped_column(String(120), nullable=False)
+    mock_webhook_id: Mapped[str] = mapped_column(String(120), nullable=False)
+    is_real_contact: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    notes: Mapped[str] = mapped_column(Text, nullable=False)
+
+    categories: Mapped[list["GrievanceCategory"]] = relationship(back_populates="department")
+
+
+class GrievanceCategory(Base):
+    """Exact schema mapped from data/raw/grievance_category_master.csv."""
+
+    __tablename__ = "grievance_categories"
+
+    category_id: Mapped[str] = mapped_column(String(20), primary_key=True)
+    category: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
+    subcategory: Mapped[str] = mapped_column(String(200), nullable=False)
+    responsible_department_id: Mapped[str] = mapped_column(
+        String(20), ForeignKey("departments.department_id"), nullable=False, index=True
+    )
+    responsible_department: Mapped[str] = mapped_column(String(200), nullable=False)
+    default_assignee: Mapped[str] = mapped_column(String(200), nullable=False)
+    sla_days: Mapped[int] = mapped_column(Integer, nullable=False)
+    sensitive: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    identity_hiding: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    default_priority: Mapped[str] = mapped_column(String(20), nullable=False)
+    auto_resolution_allowed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    policy_note: Mapped[str] = mapped_column(Text, nullable=False)
+
+    department: Mapped["Department"] = relationship(back_populates="categories")
+
+
+class Incident(Base):
+    __tablename__ = "incidents"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    incident_code: Mapped[str] = mapped_column(String(40), unique=True, index=True, nullable=False)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    category_id: Mapped[str | None] = mapped_column(
+        String(20), ForeignKey("grievance_categories.category_id"), nullable=True
+    )
+    broad_location_taluka: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    broad_location_locality: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="OPEN", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class Grievance(Base):
+    __tablename__ = "grievances"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    grievance_code: Mapped[str] = mapped_column(String(40), unique=True, index=True, nullable=False)
+    citizen_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    complaint_text: Mapped[str] = mapped_column(Text, nullable=False)
+    language: Mapped[str] = mapped_column(String(16), default="en", nullable=False)
+
+    category_id: Mapped[str | None] = mapped_column(
+        String(20), ForeignKey("grievance_categories.category_id"), nullable=True, index=True
+    )
+    department_id: Mapped[str | None] = mapped_column(
+        String(20), ForeignKey("departments.department_id"), nullable=True, index=True
+    )
+    broad_location_taluka: Mapped[str | None] = mapped_column(String(120), nullable=True, index=True)
+    broad_location_locality: Mapped[str | None] = mapped_column(String(120), nullable=True)
+
+    status: Mapped[str] = mapped_column(String(32), default="SUBMITTED", nullable=False, index=True)
+    priority: Mapped[str] = mapped_column(String(20), default="MEDIUM", nullable=False)
+    priority_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    urgency: Mapped[str | None] = mapped_column(String(20), nullable=True)
+
+    sensitive: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    identity_hiding: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+    ai_status: Mapped[str] = mapped_column(String(20), default="PENDING", nullable=False, index=True)
+    sentiment: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    ai_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    draft_resolution: Mapped[str | None] = mapped_column(Text, nullable=True)
+    resolution_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    policy_decision: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    policy_rule: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    incident_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("incidents.id"), nullable=True, index=True
+    )
+    sla_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    sla_deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    breach_risk_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    breach_risk_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    trace_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class IncidentGrievance(Base):
+    __tablename__ = "incident_grievances"
+    __table_args__ = (UniqueConstraint("incident_id", "grievance_id", name="uq_incident_grievance"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    incident_id: Mapped[int] = mapped_column(Integer, ForeignKey("incidents.id"), nullable=False, index=True)
+    grievance_id: Mapped[int] = mapped_column(Integer, ForeignKey("grievances.id"), nullable=False, index=True)
+    similarity_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    linked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class StatusHistory(Base):
+    __tablename__ = "status_history"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    grievance_id: Mapped[int] = mapped_column(Integer, ForeignKey("grievances.id"), nullable=False, index=True)
+    from_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    to_status: Mapped[str] = mapped_column(String(32), nullable=False)
+    actor: Mapped[str] = mapped_column(String(64), nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class Assignment(Base):
+    __tablename__ = "assignments"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    grievance_id: Mapped[int] = mapped_column(Integer, ForeignKey("grievances.id"), nullable=False, index=True)
+    department_id: Mapped[str] = mapped_column(
+        String(20), ForeignKey("departments.department_id"), nullable=False
+    )
+    assignee_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    assigned_by: Mapped[str] = mapped_column(String(64), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    assigned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class AuditLog(Base):
+    """Stores mandatory AI_SYSTEM audit fields: actor, model, confidence, timestamp, reasoning."""
+
+    __tablename__ = "audit_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    grievance_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("grievances.id"), nullable=True, index=True
+    )
+    actor: Mapped[str] = mapped_column(String(64), nullable=False, index=True)  # "AI_SYSTEM" or user_id
+    action: Mapped[str] = mapped_column(String(120), nullable=False)
+    model: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    reasoning: Mapped[str] = mapped_column(Text, nullable=False)
+    metadata_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+
+
+class Notification(Base):
+    __tablename__ = "notifications"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    grievance_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("grievances.id"), nullable=True, index=True
+    )
+    recipient: Mapped[str] = mapped_column(String(200), nullable=False)
+    channel: Mapped[str] = mapped_column(String(40), nullable=False)  # mock_email, mock_whatsapp, mock_webhook
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="SENT_MOCK", nullable=False)
+    payload_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class Escalation(Base):
+    __tablename__ = "escalations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    grievance_id: Mapped[int] = mapped_column(Integer, ForeignKey("grievances.id"), nullable=False, index=True)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    risk_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    escalated_by: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="OPEN", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class Dispute(Base):
+    __tablename__ = "disputes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    grievance_id: Mapped[int] = mapped_column(Integer, ForeignKey("grievances.id"), nullable=False, index=True)
+    citizen_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="OPEN", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Attachment(Base):
+    """Stores file path references only (never binary blobs in DB)."""
+
+    __tablename__ = "attachments"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    grievance_id: Mapped[int] = mapped_column(Integer, ForeignKey("grievances.id"), nullable=False, index=True)
+    file_path: Mapped[str] = mapped_column(String(500), nullable=False)
+    media_type: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    uploaded_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

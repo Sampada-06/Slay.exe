@@ -1,0 +1,169 @@
+"""FastAPI application entrypoint for Complain Solver."""
+
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from backend.app.api.auth import router as auth_router
+from backend.app.core.config import get_settings
+from backend.app.db.session import SessionLocal, get_db, init_db
+from backend.app.llm.manager import LLMExhaustedError, LLMManager
+from backend.app.services.observability import (
+    get_langfuse_client,
+    is_langfuse_configured,
+    redact_pii,
+)
+from backend.app.services.seed_users import seed_default_users
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    with SessionLocal() as db:
+        seed_default_users(db)
+    yield
+    lf = get_langfuse_client()
+    if lf is not None:
+        try:
+            lf.flush()
+        except Exception:
+            pass
+
+
+app = FastAPI(
+    title="Complain Solver API",
+    version="0.1.0",
+    description="Agentic AI Grievance Redressal Backend",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(auth_router)
+
+
+class LLMTestRequest(BaseModel):
+    prompt: str = Field(
+        default="In one concise sentence, confirm you are ready to help citizens file grievances.",
+        min_length=1,
+        max_length=1000,
+    )
+    use_cache: bool = False
+
+
+@app.get("/health")
+def health(db: Session = Depends(get_db)) -> dict[str, Any]:
+    settings = get_settings()
+    db_ok = True
+    try:
+        db.execute(text("SELECT 1"))
+    except Exception:
+        db_ok = False
+
+    return {
+        "status": "ok" if db_ok else "degraded",
+        "app_env": settings.app_env,
+        "database_ok": db_ok,
+        "langfuse_configured": is_langfuse_configured(settings),
+        "llm_chain": [
+            spec
+            for spec in (settings.llm_primary, settings.llm_secondary, settings.llm_tertiary)
+            if spec.strip()
+        ],
+    }
+
+
+@app.post("/debug/llm-test")
+def debug_llm_test(body: LLMTestRequest | None = None) -> dict[str, Any]:
+    settings = get_settings()
+    if not settings.is_dev:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Endpoint disabled outside dev")
+
+    req = body or LLMTestRequest()
+    manager = LLMManager(settings=settings)
+    messages = [
+        {"role": "system", "content": "You are a helpful civic grievance assistant. Reply concisely."},
+        {"role": "user", "content": req.prompt},
+    ]
+
+    lf = get_langfuse_client(settings)
+    trace_id: str | None = None
+    trace_url: str | None = None
+
+    try:
+        if lf is not None:
+            with lf.start_as_current_span(
+                name="debug_llm_test",
+                input=redact_pii({"prompt": req.prompt}),
+            ):
+                with lf.start_as_current_generation(
+                    name="central_llm_call",
+                    model=settings.llm_primary,
+                    input=redact_pii(messages),
+                ) as gen:
+                    result = manager.generate(messages, use_cache=req.use_cache)
+                    gen.update(
+                        model=f"{result.provider}:{result.model}",
+                        output=redact_pii(result.text),
+                        usage_details={
+                            "input": result.prompt_tokens,
+                            "output": result.completion_tokens,
+                            "total": result.total_tokens,
+                        },
+                        metadata={
+                            "provider": result.provider,
+                            "fallback_used": result.fallback_used,
+                            "latency_ms": result.latency_ms,
+                            "attempts": result.attempts,
+                            "errors": result.errors,
+                        },
+                    )
+                lf.update_current_trace(
+                    name="debug_llm_test",
+                    output=redact_pii({"answer": result.text, "provider": result.provider}),
+                    tags=["debug", "phase1"],
+                    public=True,
+                )
+                trace_id = lf.get_current_trace_id()
+                trace_url = lf.get_trace_url(trace_id=trace_id)
+            lf.flush()
+        else:
+            result = manager.generate(messages, use_cache=req.use_cache)
+    except LLMExhaustedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"message": "All configured LLM providers failed", "errors": exc.errors},
+        ) from exc
+
+    return {
+        "answer": result.text,
+        "provider": result.provider,
+        "model": result.model,
+        "fallback_used": result.fallback_used,
+        "attempts": result.attempts,
+        "errors": result.errors,
+        "cached": result.cached,
+        "latency_ms": result.latency_ms,
+        "tokens": {
+            "prompt": result.prompt_tokens,
+            "completion": result.completion_tokens,
+            "total": result.total_tokens,
+        },
+        "langfuse_configured": lf is not None,
+        "trace_id": trace_id,
+        "trace_url": trace_url,
+        "daily_stats": manager.get_daily_stats(),
+    }
