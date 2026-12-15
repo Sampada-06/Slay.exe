@@ -1,4 +1,4 @@
-"""Langfuse v3 observability wrapper with PII redaction."""
+"""Langfuse v3 observability wrapper with strict PII redaction."""
 
 from __future__ import annotations
 
@@ -13,22 +13,46 @@ from backend.app.core.config import Settings, get_settings
 logger = logging.getLogger("complain_solver.observability")
 
 _PHONE_RE = re.compile(r"(?<!\d)(?:\+91[\s-]?)?[6-9]\d{9}(?!\d)")
+_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _OTP_RE = re.compile(r"(?i)\b(otp|passcode|pin|password|pwd|secret|token)\b(\s*[:=]\s*|\s+is\s+|\s+)([^\s,;]+)")
 _BEARER_RE = re.compile(r"(?i)bearer\s+[A-Za-z0-9\-._~+/]+=*")
+_USER_REF_RE = re.compile(r"(?i)\b(?:citizen_user|user)\s*:\s*\d+\b")
+
+_SENSITIVE_KEY_EXACT = {
+    "user_id",
+    "citizen_id",
+    "user_name",
+    "username",
+    "full_name",
+    "citizen_name",
+    "mobile",
+    "phone",
+    "phone_number",
+    "email",
+    "password",
+    "otp",
+    "secret",
+    "api_key",
+    "token",
+}
 
 
 def redact_pii(data: Any) -> Any:
-    """Recursively redact raw phone numbers, OTPs, passwords, and bearer tokens before Langfuse export."""
+    """Recursively redact phone numbers, emails, user IDs, user names, OTPs, passwords, and tokens."""
     if isinstance(data, str):
         text = _BEARER_RE.sub("Bearer [REDACTED]", data)
         text = _OTP_RE.sub(r"\1\2[REDACTED]", text)
         text = _PHONE_RE.sub("[REDACTED_PHONE]", text)
+        text = _EMAIL_RE.sub("[REDACTED_EMAIL]", text)
+        text = _USER_REF_RE.sub("[REDACTED_USER]", text)
         return text
     if isinstance(data, dict):
         redacted: dict[Any, Any] = {}
         for k, v in data.items():
             key_lower = str(k).lower()
-            if any(secret in key_lower for secret in ("password", "otp", "secret", "api_key", "token", "mobile", "phone")):
+            if key_lower in _SENSITIVE_KEY_EXACT or any(
+                s in key_lower for s in ("password", "otp", "secret", "api_key", "token", "mobile", "phone")
+            ):
                 redacted[k] = "[REDACTED]"
             else:
                 redacted[k] = redact_pii(v)

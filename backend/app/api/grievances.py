@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from typing import Any
 import uuid
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -33,6 +35,7 @@ from backend.app.models.models import (
     StatusHistory,
     User,
 )
+from backend.app.services.events import event_bus, format_sse
 from backend.app.services.observability import get_langfuse_client, redact_pii
 
 router = APIRouter(prefix="/api", tags=["grievances"])
@@ -297,6 +300,50 @@ def list_grievances(
 
     rows = db.execute(stmt.limit(200)).scalars().all()
     return [_serialize_grievance(g, db) for g in rows]
+
+
+@router.get("/grievances/{grievance_code}/events")
+async def stream_grievance_events(
+    grievance_code: str,
+    db: Session = Depends(get_db),
+) -> StreamingResponse:
+    """SSE stream emitting real agent started/finished events with a one-line result each."""
+    g = db.execute(select(Grievance).where(Grievance.grievance_code == grievance_code)).scalar_one_or_none()
+    if g is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Grievance not found")
+
+    is_terminal_already = g.ai_status in {"COMPLETED", "FAILED"}
+
+    async def event_generator():
+        history = event_bus.get_history(grievance_code)
+        saw_terminal = False
+        for item in history:
+            yield format_sse(item)
+            if item.get("event") in {"pipeline_finished", "pipeline_failed"}:
+                saw_terminal = True
+
+        if saw_terminal or is_terminal_already:
+            return
+
+        queue = event_bus.subscribe(grievance_code)
+        try:
+            while True:
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=15.0)
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
+                yield format_sse(item)
+                if item.get("event") in {"pipeline_finished", "pipeline_failed"}:
+                    break
+        finally:
+            event_bus.unsubscribe(grievance_code, queue)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.get("/grievances/{grievance_code}")

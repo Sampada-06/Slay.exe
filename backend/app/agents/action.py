@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timedelta, timezone
 import logging
 from typing import Any
@@ -25,6 +27,7 @@ from backend.app.models.models import (
     Notification,
     StatusHistory,
 )
+from backend.app.services.events import event_bus
 
 logger = logging.getLogger("complain_solver.action")
 
@@ -142,25 +145,50 @@ def dispatch_webhook(
     return notif
 
 
-def _draft_resolution_from_precedents(grievance: Grievance, rag: RAGResult, routing: RoutingResult) -> str:
-    precedent_lines = [
-        f"- {hit['id']}: {hit['metadata'].get('resolution_text')}"
-        for hit in rag.similar_cases
-        if hit["metadata"].get("resolution_text")
-    ][:2]
+def select_resolved_precedents(rag: RAGResult, limit: int = 2) -> list[dict[str, Any]]:
+    """Select ONLY historical RAG rows that have a non-empty resolution_text and resolved/closed status."""
+    precedents: list[dict[str, Any]] = []
+    for hit in rag.similar_cases:
+        meta = hit.get("metadata") or {}
+        res_text = str(meta.get("resolution_text") or "").strip()
+        hist_status = str(meta.get("status") or "").strip()
+        if res_text and hist_status in {"Resolved", "Closed"}:
+            precedents.append(
+                {
+                    "grievance_id": hit["id"],
+                    "status": hist_status,
+                    "category": meta.get("category"),
+                    "subcategory": meta.get("subcategory"),
+                    "broad_location_taluka": meta.get("broad_location_taluka"),
+                    "resolution_text": res_text,
+                    "similarity": hit.get("similarity"),
+                }
+            )
+            if len(precedents) >= limit:
+                break
+    return precedents
+
+
+def _draft_resolution_from_precedents(
+    grievance: Grievance, rag: RAGResult, routing: RoutingResult
+) -> tuple[str, list[dict[str, Any]]]:
+    cited = select_resolved_precedents(rag, limit=2)
     dept_label = routing.department_name or "the concerned department"
-    if precedent_lines:
-        return (
+    if cited:
+        precedent_lines = [f"- {p['grievance_id']}: {p['resolution_text']}" for p in cited]
+        draft = (
             f"[AI Draft Resolution — awaiting citizen confirmation] "
             f"A work order has been logged with {dept_label} for your complaint ({grievance.grievance_code}). "
-            f"Based on similar resolved cases:\n" + "\n".join(precedent_lines)
+            f"Based on similar resolved cases:\n"
+            + "\n".join(precedent_lines)
             + "\nPlease confirm if this resolves your issue, or dispute to reopen for officer review."
         )
+        return draft, cited
     return (
         f"[AI Draft Resolution — awaiting citizen confirmation] "
         f"Your complaint ({grievance.grievance_code}) has been logged with {dept_label} "
         "for standard redressal. Please confirm once resolved, or dispute to reopen."
-    )
+    ), []
 
 
 def execute_actions(
@@ -175,8 +203,11 @@ def execute_actions(
     model_used: str | None = None,
     trace_id: str | None = None,
     send_webhook_http: bool = False,
+    span_factory: Callable[[str, Any], AbstractContextManager[Any]] | None = None,
 ) -> dict[str, Any]:
     """Persist all agent decisions, assignments, escalations, notifications, and AI_SYSTEM audit logs."""
+    make_span = span_factory or (lambda _name, _inp: nullcontext(None))
+
     grievance.sensitive = policy.sensitive
     grievance.identity_hiding = policy.identity_hiding
     grievance.policy_decision = policy.decision
@@ -220,8 +251,14 @@ def execute_actions(
     # Determine target status strictly obeying non-negotiable rules:
     # - Sensitive / Identity-Hiding NEVER auto-resolved or auto-closed!
     # - Auto-resolve ONLY moves to RESOLUTION_SUBMITTED (citizen confirms or disputes; AI never closes!)
-    if policy.decision == "AUTO_RESOLVE_ELIGIBLE" and not policy.sensitive and not policy.identity_hiding and not routing.needs_human_routing:
-        grievance.draft_resolution = _draft_resolution_from_precedents(grievance, rag, routing)
+    cited_precedents: list[dict[str, Any]] = []
+    if (
+        policy.decision == "AUTO_RESOLVE_ELIGIBLE"
+        and not policy.sensitive
+        and not policy.identity_hiding
+        and not routing.needs_human_routing
+    ):
+        grievance.draft_resolution, cited_precedents = _draft_resolution_from_precedents(grievance, rag, routing)
         target_status = "RESOLUTION_SUBMITTED"
         event_type = "grievance.resolution_submitted"
         transition_reason = f"Policy gate approved {policy.rule_id}; AI drafted resolution awaiting citizen confirmation."
@@ -267,43 +304,84 @@ def execute_actions(
             "identity_hiding": policy.identity_hiding,
             "incident_code": duplicate.incident_code,
             "rag_top_ids": [h["id"] for h in rag.similar_cases[:3]],
+            "cited_precedent_ids": [p["grievance_id"] for p in cited_precedents],
             "breach_risk_score": predictive.breach_risk_score,
             "trace_id": trace_id,
         },
     )
 
-    # Simulated citizen notification (never contacts real external channels)
-    db.add(
-        Notification(
-            grievance_id=grievance.id,
-            recipient=f"citizen_user:{grievance.citizen_id or 'anonymous'}",
-            channel="mock_whatsapp",
-            message=(
-                f"Grievance {grievance.grievance_code} status is now {target_status}. "
-                f"Department: {routing.department_name or 'Under Human Review'}."
-            ),
-            status="SENT_MOCK",
-        )
+    # Separate child span + SSE event for citizen notification (zero PII in trace)
+    event_bus.emit(
+        grievance.grievance_code,
+        event="agent_started",
+        agent="notification",
+        message="Notification dispatch started",
     )
-
-    # Dispatch n8n/Zapier-compatible webhook
-    webhook_notif = dispatch_webhook(
-        db,
-        grievance=grievance,
-        event_type=event_type,
-        payload={
+    with make_span(
+        "notification_dispatch",
+        {
             "grievance_code": grievance.grievance_code,
+            "channel": "mock_whatsapp",
+            "recipient_role": "citizen",
             "status": target_status,
-            "policy_decision": policy.decision,
-            "policy_rule": policy.rule_id,
-            "department_id": routing.department_id,
-            "department_name": routing.department_name,
-            "mock_webhook_id": routing.mock_webhook_id,
-            "incident_code": duplicate.incident_code,
-            "breach_risk_score": predictive.breach_risk_score,
-            "trace_id": trace_id,
         },
-        send_http=send_webhook_http,
+    ) as notif_sp:
+        notif_message = (
+            f"Grievance {grievance.grievance_code} status is now {target_status}. "
+            f"Department: {routing.department_name or 'Under Human Review'}."
+        )
+        db.add(
+            Notification(
+                grievance_id=grievance.id,
+                recipient=f"citizen_user:{grievance.citizen_id or 'anonymous'}",
+                channel="mock_whatsapp",
+                message=notif_message,
+                status="SENT_MOCK",
+            )
+        )
+        if notif_sp is not None:
+            notif_sp.update(output={"channel": "mock_whatsapp", "status": "SENT_MOCK"})
+    event_bus.emit(
+        grievance.grievance_code,
+        event="agent_finished",
+        agent="notification",
+        message=f"Simulated citizen notification recorded (mock_whatsapp, status={target_status})",
+    )
+
+    # Separate child span + SSE event for webhook dispatch (zero PII in trace)
+    webhook_payload = {
+        "grievance_code": grievance.grievance_code,
+        "status": target_status,
+        "policy_decision": policy.decision,
+        "policy_rule": policy.rule_id,
+        "department_id": routing.department_id,
+        "department_name": routing.department_name,
+        "mock_webhook_id": routing.mock_webhook_id,
+        "incident_code": duplicate.incident_code,
+        "breach_risk_score": predictive.breach_risk_score,
+        "trace_id": trace_id,
+    }
+    event_bus.emit(
+        grievance.grievance_code,
+        event="agent_started",
+        agent="webhook",
+        message=f"Webhook dispatch started ({event_type})",
+    )
+    with make_span("webhook_dispatch", {"event_type": event_type, "payload": webhook_payload}) as wh_sp:
+        webhook_notif = dispatch_webhook(
+            db,
+            grievance=grievance,
+            event_type=event_type,
+            payload=webhook_payload,
+            send_http=send_webhook_http,
+        )
+        if wh_sp is not None:
+            wh_sp.update(output={"event_type": event_type, "delivery_status": webhook_notif.status})
+    event_bus.emit(
+        grievance.grievance_code,
+        event="agent_finished",
+        agent="webhook",
+        message=f"Webhook {event_type} -> {webhook_notif.status}",
     )
 
     db.commit()
@@ -316,6 +394,8 @@ def execute_actions(
         "department_id": routing.department_id,
         "incident_code": duplicate.incident_code,
         "breach_risk_score": predictive.breach_risk_score,
+        "cited_precedents": cited_precedents,
+        "notification_status": "SENT_MOCK",
         "webhook_status": webhook_notif.status,
         "trace_id": trace_id,
     }

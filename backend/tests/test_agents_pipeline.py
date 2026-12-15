@@ -268,6 +268,17 @@ def test_status_transition_validation_and_confirm_dispute_api(tmp_path: Path) ->
         assert stats.json()["total_grievances"] == 2
         assert stats.json()["by_status"]["CLOSED"] == 1
         assert stats.json()["by_status"]["REOPENED"] == 1
+
+        # 6. SSE event stream emits real agent started/finished events
+        sse_resp = client.get(f"/api/grievances/{code1}/events")
+        assert sse_resp.status_code == 200
+        assert "text/event-stream" in sse_resp.headers["content-type"]
+        body_text = sse_resp.text
+        assert "event: agent_started" in body_text
+        assert "event: agent_finished" in body_text
+        assert "event: pipeline_finished" in body_text
+        assert '"agent": "policy"' in body_text
+        assert '"agent": "webhook"' in body_text
     finally:
         app.dependency_overrides.clear()
 
@@ -331,3 +342,21 @@ def test_intake_sets_thinking_budget_zero_and_never_invents_location(tmp_path: P
     assert draft.broad_location_taluka is None  # Invalid/invented taluka stripped!
     assert draft.ready_for_confirmation is False
     assert any("location" in m.lower() for m in draft.missing_details)
+
+
+def test_rag_precedents_only_from_resolved_rows() -> None:
+    from backend.app.agents.action import select_resolved_precedents
+    from backend.app.agents.rag import RAGResult
+
+    rag = RAGResult(
+        similar_cases=[
+            {"id": "GRV-OPEN", "similarity": 0.95, "metadata": {"status": "In Progress", "resolution_text": ""}},
+            {"id": "GRV-SUB", "similarity": 0.91, "metadata": {"status": "Submitted", "resolution_text": "   "}},
+            {"id": "GRV-RES1", "similarity": 0.88, "metadata": {"status": "Resolved", "resolution_text": "Fixed road."}},
+            {"id": "GRV-CLS2", "similarity": 0.84, "metadata": {"status": "Closed", "resolution_text": "Patched potholes."}},
+        ]
+    )
+    cited = select_resolved_precedents(rag, limit=2)
+    assert [c["grievance_id"] for c in cited] == ["GRV-RES1", "GRV-CLS2"]
+    assert all(c["resolution_text"].strip() for c in cited)
+
