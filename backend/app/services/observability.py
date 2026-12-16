@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 import re
 from typing import Any
 
+import httpx
 from langfuse import Langfuse
 
 from backend.app.core.config import Settings, get_settings
@@ -73,27 +75,51 @@ def is_langfuse_configured(settings: Settings | None = None) -> bool:
     return bool(s.langfuse_public_key.strip() and s.langfuse_secret_key.strip())
 
 
-def build_trace_url(trace_id: str | None, settings: Settings | None = None) -> str | None:
-    """Build a clickable Langfuse Cloud trace URL from trace_id without blocking on network errors."""
+def _resolve_langfuse_project_id(s: Settings) -> str | None:
     global _cached_project_id
+    if s.langfuse_project_id.strip():
+        return s.langfuse_project_id.strip()
+    if _cached_project_id:
+        return _cached_project_id
+
+    cache_file = Path(s.llm_cache_dir) / "langfuse_project_id.txt"
+    if cache_file.exists():
+        val = cache_file.read_text(encoding="utf-8").strip()
+        if val:
+            _cached_project_id = val
+            return val
+
+    host = (s.langfuse_host.strip() or "https://cloud.langfuse.com").rstrip("/")
+    try:
+        resp = httpx.get(
+            f"{host}/api/public/projects",
+            auth=(s.langfuse_public_key.strip(), s.langfuse_secret_key.strip()),
+            timeout=15.0,
+        )
+        if resp.status_code == 200:
+            data = resp.json().get("data") or []
+            if data and data[0].get("id"):
+                _cached_project_id = str(data[0]["id"])
+                cache_file.parent.mkdir(parents=True, exist_ok=True)
+                cache_file.write_text(_cached_project_id, encoding="utf-8")
+                return _cached_project_id
+    except Exception as exc:
+        logger.warning("langfuse_project_id_lookup_failed err=%s", exc)
+    return None
+
+
+def build_trace_url(trace_id: str | None, settings: Settings | None = None) -> str | None:
+    """Build a clickable Langfuse Cloud trace URL from trace_id using cached project_id (never 404s)."""
     if not trace_id:
         return None
     s = settings or get_settings()
     if not is_langfuse_configured(s):
         return None
     host = (s.langfuse_host.strip() or "https://cloud.langfuse.com").rstrip("/")
-    if _cached_project_id:
-        return f"{host}/project/{_cached_project_id}/traces/{trace_id}"
-    lf = get_langfuse_client(s)
-    if lf is not None:
-        try:
-            url = lf.get_trace_url(trace_id=trace_id)
-            if url and "/project/" in url:
-                _cached_project_id = url.split("/project/", 1)[1].split("/", 1)[0]
-            return url
-        except Exception:
-            pass
-    return f"{host}/traces/{trace_id}"
+    project_id = _resolve_langfuse_project_id(s)
+    if project_id:
+        return f"{host}/project/{project_id}/traces/{trace_id}"
+    return host
 
 
 def get_langfuse_client(settings: Settings | None = None) -> Langfuse | None:

@@ -44,6 +44,7 @@ class Settings(BaseSettings):
     langfuse_public_key: str = ""
     langfuse_secret_key: str = ""
     langfuse_host: str = "https://cloud.langfuse.com"
+    langfuse_project_id: str = ""
 
     # Webhooks
     webhook_url: str = "http://localhost:8000/api/webhooks/mock-receiver"
