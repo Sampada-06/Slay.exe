@@ -41,43 +41,19 @@ interface CitizenPortalProps {
   lang: UiLang;
 }
 
-const CONSENT_PHRASES = new Set([
-  "yes",
-  "yes please",
-  "ok",
-  "okay",
-  "i agree",
-  "agree",
-  "confirmed",
-  "confirm",
-  "submit",
-  "proceed",
-  "go ahead",
-  "हां",
-  "हाँ",
-  "ठीक है",
-  "जी हां",
-  "जी हाँ",
-  "मैं सहमत हूं",
-  "मैं सहमत हूँ",
-  "मैं सहमति देता हूं",
-  "मैं सहमति देता हूँ",
-  "मैं सहमति देती हूं",
-  "पुष्टि",
-  "होय",
-  "हो",
-  "मान्य",
-  "मान्य आहे",
-  "मी सहमत आहे",
-  "मी संमती देतो",
-  "मी संमती देते",
-  "पुष्टी",
-  "नोंदवा",
-]);
+const CONSENT_PATTERNS: RegExp[] = [
+  /^(?:yes|yeah|yep|ok|okay|sure|fine|agreed?|i agree|confirm(?:ed)?|submit|proceed|go ahead)\b/i,
+  /\b(?:submit|confirm)\s+(?:this|it|the\s+(?:request|complaint|grievance|draft)|now|please)\b/i,
+  /^(?:हां|हाँ|जी\s*हां|जी\s*हाँ|ठीक\s*है|मैं\s*सहमत|मैं\s*सहमति|पुष्टि|दर्ज\s*करें|सबमिट\s*करें)/,
+  /(?:सबमिट\s*करें|दर्ज\s*करें|शिकायत\s*दर्ज)/,
+  /^(?:होय|हो|हा|हाँ|मान्य|मी\s*सहमत|मी\s*संमती|पुष्टी|नोंदवा|सबमिट)/,
+  /(?:सबमिट\s*करा|नोंदवा|तक्रार\s*नोंदवा|रिक्वेस्ट\s*ला\s*सबमिट|अर्ज\s*सबमिट)/,
+];
 
 function isConsentPhrase(text: string): boolean {
-  const cleaned = text.trim().toLowerCase().replace(/[.!?,।]+$/g, "").trim();
-  return CONSENT_PHRASES.has(cleaned);
+  const cleaned = text.trim().replace(/[.!?,।]+$/g, "").trim();
+  if (!cleaned || cleaned.length > 80) return false;
+  return CONSENT_PATTERNS.some((re) => re.test(cleaned));
 }
 
 export function CitizenPortal({ lang }: CitizenPortalProps) {

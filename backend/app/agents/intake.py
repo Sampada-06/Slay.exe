@@ -102,8 +102,9 @@ def run_intake_turn(
         "2. NEVER reject a grievance or determine legal liability.\n"
         "3. Always reply in the citizen's language (English, Hindi, or Marathi).\n"
         "4. If category, description, and taluka are clear, set ready_for_confirmation=true and ask the citizen to explicitly confirm before final submission.\n"
-        f"5. Valid talukas: {', '.join(VALID_TALUKAS)}.\n"
-        "6. Master Categories (choose category_id strictly from this list or null):\n"
+        "5. CRITICAL: NEVER claim that the complaint has already been submitted, registered, logged, or sent to any department. You ONLY prepare the draft. Even if the citizen replies 'yes' or 'submit this request' in chat, politely instruct them to click the 'Confirm & Submit Grievance' button in the draft card below to finalize submission.\n"
+        f"6. Valid talukas: {', '.join(VALID_TALUKAS)}.\n"
+        "7. Master Categories (choose category_id strictly from this list or null):\n"
         f"{_format_category_catalog(categories)}"
     )
 
