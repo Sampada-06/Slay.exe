@@ -228,6 +228,7 @@ def run_grievance_pipeline(
                 rag_res = retrieve_similar_cases(
                     state["complaint_text"],
                     top_k=5,
+                    category_id=state.get("category_id"),
                     chroma_dir=chroma_dir,
                     model_name=embedding_model,
                     dev_english_only=dev_english_only,

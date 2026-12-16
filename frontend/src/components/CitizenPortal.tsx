@@ -22,6 +22,7 @@ import { t, type UiLang } from "@/lib/i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { CardSkeleton, ToastBanner, type ToastMessage } from "@/components/ui/toast";
 
 type SpeechLang = "en-IN" | "hi-IN" | "mr-IN";
 
@@ -61,6 +62,7 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
   const [disputeTarget, setDisputeTarget] = useState<string | null>(null);
   const [disputeReason, setDisputeReason] = useState("");
   const [actionMsg, setActionMsg] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const eventSourceRef = useRef<EventSource | null>(null);
@@ -200,13 +202,17 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
         run_async: false,
       });
       const code = created.grievance.grievance_code;
-      setActionMsg(`Submitted ${code} — status: ${created.grievance.status} (${created.grievance.review_status_label})`);
+      const msg = `Submitted ${code} — status: ${created.grievance.status} (${created.grievance.review_status_label})`;
+      setActionMsg(msg);
+      setToast({ kind: "success", text: msg });
       subscribeToSse(code);
       setDraft(null);
       setMessages([{ role: "assistant", content: t(lang, "welcomeGreeting") }]);
       await refreshMyGrievances();
     } catch (err) {
-      setChatError(err instanceof Error ? err.message : "Submission failed");
+      const msg = err instanceof Error ? err.message : "Submission failed";
+      setChatError(msg);
+      setToast({ kind: "error", text: msg });
     } finally {
       setSubmitting(false);
     }
@@ -429,8 +435,12 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
                 {actionMsg}
               </div>
             )}
-            {grievances.length === 0 ? (
-              <p className="text-sm text-muted-foreground">{t(lang, "noGrievances")}</p>
+            {loadingList && grievances.length === 0 ? (
+              <CardSkeleton rows={3} />
+            ) : grievances.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
+                {t(lang, "noGrievances")}
+              </div>
             ) : (
               grievances.map((g) => (
                 <div key={g.grievance_code} className="space-y-2 rounded-lg border border-border p-3 text-xs">
@@ -499,6 +509,7 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
           </CardContent>
         </Card>
       </div>
+      <ToastBanner toast={toast} onClose={() => setToast(null)} />
     </div>
   );
 }

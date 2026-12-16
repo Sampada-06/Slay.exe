@@ -66,9 +66,10 @@ def detect_and_group_duplicates(
     stmt = select(Grievance).where(
         Grievance.id != grievance.id,
         Grievance.created_at >= cutoff,
+        Grievance.broad_location_taluka == grievance.broad_location_taluka,
     )
-    if grievance.broad_location_taluka:
-        stmt = stmt.where(Grievance.broad_location_taluka == grievance.broad_location_taluka)
+    if grievance.category_id:
+        stmt = stmt.where(Grievance.category_id == grievance.category_id)
 
     candidates = db.execute(stmt.order_by(Grievance.created_at.desc()).limit(50)).scalars().all()
     if not candidates:

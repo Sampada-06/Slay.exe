@@ -20,6 +20,7 @@ import { t, type UiLang } from "@/lib/i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { CardSkeleton, ToastBanner, type ToastMessage } from "@/components/ui/toast";
 
 const TRANSITION_OPTIONS: Record<string, string[]> = {
   SUBMITTED: ["VALIDATION_PENDING", "ASSIGNED", "ESCALATED"],
@@ -46,6 +47,7 @@ export function OfficerDashboard({ lang }: OfficerDashboardProps) {
   const [detail, setDetail] = useState<GrievanceDetailResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [scanMsg, setScanMsg] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
 
   const [nextStatus, setNextStatus] = useState("IN_PROGRESS");
   const [reason, setReason] = useState("");
@@ -71,6 +73,8 @@ export function OfficerDashboard({ lang }: OfficerDashboardProps) {
       setStats(s);
       setItems(list);
       setIncidents(incs);
+    } catch (err) {
+      setToast({ kind: "error", text: err instanceof Error ? err.message : "Failed to load officer dashboard" });
     } finally {
       setLoading(false);
     }
@@ -302,9 +306,11 @@ export function OfficerDashboard({ lang }: OfficerDashboardProps) {
             </div>
 
             <div className="space-y-3">
-              {items.length === 0 ? (
+              {loading && items.length === 0 ? (
+                <CardSkeleton rows={4} />
+              ) : items.length === 0 ? (
                 <Card>
-                  <CardContent className="p-6 text-sm text-muted-foreground">
+                  <CardContent className="p-6 text-center text-sm text-muted-foreground">
                     No grievances match this filter.
                   </CardContent>
                 </Card>
@@ -477,6 +483,7 @@ export function OfficerDashboard({ lang }: OfficerDashboardProps) {
           </div>
         </div>
       )}
+      <ToastBanner toast={toast} onClose={() => setToast(null)} />
     </div>
   );
 }

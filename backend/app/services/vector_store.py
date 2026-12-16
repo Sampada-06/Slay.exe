@@ -291,6 +291,7 @@ def query_history_collection(
     collection_name: str | None = None,
     dev_english_only: bool = False,
     precomputed_embedding: list[float] | None = None,
+    where: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     model_id = normalize_model_id(model_name or get_settings().embedding_model)
     is_dev_en = dev_english_only or is_dev_english_only_model(model_id)
@@ -306,11 +307,14 @@ def query_history_collection(
         )
 
     query_embedding = [precomputed_embedding] if precomputed_embedding is not None else encode_texts([query_text], model_id)
-    results = collection.query(
-        query_embeddings=query_embedding,
-        n_results=top_k,
-        include=["documents", "metadatas", "distances"],
-    )
+    query_kwargs: dict[str, Any] = {
+        "query_embeddings": query_embedding,
+        "n_results": top_k,
+        "include": ["documents", "metadatas", "distances"],
+    }
+    if where:
+        query_kwargs["where"] = where
+    results = collection.query(**query_kwargs)
 
     hits: list[dict[str, Any]] = []
     ids = results.get("ids", [[]])[0]

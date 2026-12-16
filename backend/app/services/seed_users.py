@@ -60,10 +60,9 @@ def seed_default_users(db: Session, passwords: dict[str, str] | None = None) -> 
         if not raw_password:
             raw_password = secrets.token_urlsafe(12)
             logger.warning(
-                "No %s set in .env; generated an ephemeral password for demo %s (%s). Set it in .env to use a fixed local login.",
+                "No %s set in .env; generated an ephemeral password for demo %s account. Set it in .env to use a fixed local login.",
                 item["env_attr"].upper(),
                 role,
-                item["mobile"],
             )
 
         dept_id = item["department_id"]
