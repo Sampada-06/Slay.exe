@@ -48,7 +48,7 @@ export function App() {
 
   if (checking) {
     return (
-      <div className="flex min-h-screen items-center justify-center text-sm text-muted-foreground">
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm font-medium text-slate-600">
         Loading Complain Solver...
       </div>
     );
@@ -59,29 +59,38 @@ export function App() {
   }
 
   return (
-    <div className="min-h-screen overflow-x-hidden bg-background">
-      <header className="sticky top-0 z-10 border-b border-border bg-card/95 backdrop-blur">
+    <div className="min-h-screen overflow-x-hidden bg-slate-50/90">
+      <header className="sticky top-0 z-20 border-b border-indigo-100/80 bg-gradient-to-r from-indigo-950 via-indigo-900 to-teal-800 text-white shadow-sm">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-3 py-2.5 sm:px-6">
-          <div className="flex min-w-0 items-center gap-2">
-            <ShieldCheck className="h-5 w-5 shrink-0 text-primary" />
-            <span className="truncate font-bold tracking-tight">{t(lang, "appTitle")}</span>
-            <Badge variant="secondary" className="uppercase">
-              {user.role}
-            </Badge>
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-white/15 ring-1 ring-white/25">
+              <ShieldCheck className="h-4 w-4 text-teal-200" />
+            </div>
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="truncate text-base font-bold tracking-tight text-white">
+                {t(lang, "appTitle")}
+              </span>
+              <Badge className="border-white/20 bg-white/15 text-[10px] uppercase tracking-wider text-white">
+                {user.role}
+              </Badge>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-            {/* i18n Language Switcher */}
-            <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5" role="group" aria-label="Language switcher">
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              className="inline-flex rounded-full border border-white/20 bg-white/10 p-0.5"
+              role="group"
+              aria-label="Language switcher"
+            >
               {LANG_OPTIONS.map((opt) => (
                 <button
                   key={opt.code}
                   type="button"
                   onClick={() => setLang(opt.code)}
-                  className={`rounded px-2 py-1 text-xs font-medium transition-colors ${
+                  className={`rounded-full px-2.5 py-0.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-300 ${
                     lang === opt.code
-                      ? "bg-primary text-primary-foreground"
-                      : "text-muted-foreground hover:text-foreground"
+                      ? "bg-white text-indigo-900 shadow-sm"
+                      : "text-indigo-100 hover:text-white"
                   }`}
                 >
                   {opt.label}
@@ -90,37 +99,45 @@ export function App() {
             </div>
 
             {user.role !== "citizen" && (
-              <div className="flex gap-1">
-                <Button
-                  size="sm"
-                  variant={tab === "officer" ? "default" : "outline"}
+              <div className="inline-flex rounded-full border border-white/20 bg-white/10 p-0.5">
+                <button
+                  type="button"
                   onClick={() => setTab("officer")}
                   aria-label={t(lang, "officerQueue")}
                   title={t(lang, "officerQueue")}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-300 ${
+                    tab === "officer" ? "bg-teal-500 text-white shadow-sm" : "text-indigo-100 hover:text-white"
+                  }`}
                 >
                   <Users className="h-3.5 w-3.5" />
                   <span className="hidden sm:inline">{t(lang, "officerQueue")}</span>
-                </Button>
-                <Button
-                  size="sm"
-                  variant={tab === "citizen" ? "default" : "outline"}
+                </button>
+                <button
+                  type="button"
                   onClick={() => setTab("citizen")}
                   aria-label={t(lang, "citizenPortal")}
                   title={t(lang, "citizenPortal")}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-300 ${
+                    tab === "citizen" ? "bg-teal-500 text-white shadow-sm" : "text-indigo-100 hover:text-white"
+                  }`}
                 >
                   <MessageSquare className="h-3.5 w-3.5" />
                   <span className="hidden sm:inline">{t(lang, "citizenPortal")}</span>
-                </Button>
+                </button>
               </div>
             )}
 
-            <span className="hidden text-xs text-muted-foreground md:inline">{user.name}</span>
+            <span className="hidden max-w-[160px] truncate text-xs font-medium text-indigo-100 md:inline">
+              {user.name}
+            </span>
+
             <Button
               size="sm"
               variant="outline"
               onClick={handleLogout}
               aria-label={t(lang, "logout")}
               title={t(lang, "logout")}
+              className="h-8 rounded-full border-white/25 bg-white/10 px-3 text-xs font-semibold text-white hover:bg-white/20 hover:text-white"
             >
               <LogOut className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">{t(lang, "logout")}</span>
@@ -129,7 +146,7 @@ export function App() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl px-3 py-4 sm:px-6 sm:py-6">
+      <main className="mx-auto max-w-7xl px-3 py-5 sm:px-6 sm:py-6">
         {tab === "officer" && user.role !== "citizen" ? (
           <OfficerDashboard lang={lang} />
         ) : (
