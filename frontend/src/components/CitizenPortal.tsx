@@ -41,6 +41,45 @@ interface CitizenPortalProps {
   lang: UiLang;
 }
 
+const CONSENT_PHRASES = new Set([
+  "yes",
+  "yes please",
+  "ok",
+  "okay",
+  "i agree",
+  "agree",
+  "confirmed",
+  "confirm",
+  "submit",
+  "proceed",
+  "go ahead",
+  "हां",
+  "हाँ",
+  "ठीक है",
+  "जी हां",
+  "जी हाँ",
+  "मैं सहमत हूं",
+  "मैं सहमत हूँ",
+  "मैं सहमति देता हूं",
+  "मैं सहमति देता हूँ",
+  "मैं सहमति देती हूं",
+  "पुष्टि",
+  "होय",
+  "हो",
+  "मान्य",
+  "मान्य आहे",
+  "मी सहमत आहे",
+  "मी संमती देतो",
+  "मी संमती देते",
+  "पुष्टी",
+  "नोंदवा",
+]);
+
+function isConsentPhrase(text: string): boolean {
+  const cleaned = text.trim().toLowerCase().replace(/[.!?,।]+$/g, "").trim();
+  return CONSENT_PHRASES.has(cleaned);
+}
+
 export function CitizenPortal({ lang }: CitizenPortalProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([
     { role: "assistant", content: t(lang, "welcomeGreeting") },
@@ -54,6 +93,7 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
   const [submitting, setSubmitting] = useState(false);
   const [draft, setDraft] = useState<IntakeDraft | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
+  const [lastFailedMessages, setLastFailedMessages] = useState<ChatMessage[] | null>(null);
 
   const [sseEvents, setSseEvents] = useState<AgentEvent[]>([]);
   const [activeCode, setActiveCode] = useState<string | null>(null);
@@ -130,6 +170,24 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
     rec.start();
   }
 
+  async function sendConversationToIntake(nextMessages: ChatMessage[]) {
+    setChatError(null);
+    setLastFailedMessages(null);
+    setSending(true);
+    try {
+      const res = await api.intakeTurn(nextMessages.filter((m, idx) => !(idx === 0 && m.role === "assistant")));
+      setDraft(res.draft);
+      setMessages((prev) => [...prev, { role: "assistant", content: res.draft.reply }]);
+    } catch {
+      const friendly = t(lang, "assistantBusy");
+      setChatError(friendly);
+      setLastFailedMessages(nextMessages);
+      setToast({ kind: "error", text: friendly });
+    } finally {
+      setSending(false);
+    }
+  }
+
   async function handleSendTurn(e: React.FormEvent) {
     e.preventDefault();
     const text = input.trim();
@@ -138,17 +196,16 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
     const nextMessages: ChatMessage[] = [...messages, { role: "user", content: text }];
     setMessages(nextMessages);
     setInput("");
-    setChatError(null);
-    setSending(true);
-    try {
-      const res = await api.intakeTurn(nextMessages.filter((m, idx) => !(idx === 0 && m.role === "assistant")));
-      setDraft(res.draft);
-      setMessages((prev) => [...prev, { role: "assistant", content: res.draft.reply }]);
-    } catch (err) {
-      setChatError(err instanceof Error ? err.message : "Failed to reach Intake agent");
-    } finally {
-      setSending(false);
+
+    // If a draft is already displayed and citizen types a consent phrase, point to the Confirm button without calling LLM again
+    if (draft && isConsentPhrase(text)) {
+      setChatError(null);
+      setLastFailedMessages(null);
+      setMessages((prev) => [...prev, { role: "assistant", content: t(lang, "consentPointToConfirm") }]);
+      return;
     }
+
+    await sendConversationToIntake(nextMessages);
   }
 
   function subscribeToSse(code: string) {
@@ -293,8 +350,20 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
             </div>
 
             {chatError && (
-              <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
-                {chatError}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                <span>{chatError}</span>
+                {lastFailedMessages && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={sending}
+                    onClick={() => sendConversationToIntake(lastFailedMessages)}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    {t(lang, "retryMessage")}
+                  </Button>
+                )}
               </div>
             )}
 

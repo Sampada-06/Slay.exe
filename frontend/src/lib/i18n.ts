@@ -46,6 +46,10 @@ export const TRANSLATIONS: Record<UiLang, Record<string, string>> = {
     selectPrompt: "Select a grievance from the queue to inspect policy rationale, SLA risk, audit records, and update status.",
     retryAi: "Retry AI Processing",
     aiPendingBadge: "AI Processing Pending — Retry Available",
+    assistantBusy: "The assistant is busy, please try again.",
+    retryMessage: "Retry",
+    consentPointToConfirm:
+      "Thank you! Please click the 'Confirm & Submit Grievance' button in the draft card below to finalize your submission.",
   },
   hi: {
     appTitle: "शिकायत निवारण प्रणाली",
@@ -92,6 +96,10 @@ export const TRANSLATIONS: Record<UiLang, Record<string, string>> = {
     selectPrompt: "नीति नियम, समय-सीमा जोखिम और कार्यवाही अभिलेख देखने के लिए कोई शिकायत चुनें।",
     retryAi: "AI विश्लेषण पुनः चलाएं",
     aiPendingBadge: "AI विश्लेषण लंबित — पुनः प्रयास उपलब्ध",
+    assistantBusy: "सहायक अभी व्यस्त है, कृपया पुनः प्रयास करें।",
+    retryMessage: "पुनः प्रयास करें",
+    consentPointToConfirm:
+      "धन्यवाद! कृपया अपनी शिकायत अंतिम रूप से दर्ज करने के लिए नीचे प्रारूप कार्ड में 'पुष्टि करें और शिकायत दर्ज करें' बटन दबाएं।",
   },
   mr: {
     appTitle: "तक्रार निवारण प्रणाली",
@@ -138,6 +146,10 @@ export const TRANSLATIONS: Record<UiLang, Record<string, string>> = {
     selectPrompt: "धोरण नियम, मुदत धोका आणि कार्यवाही नोंद पाहण्यासाठी तक्रार निवडा.",
     retryAi: "AI तपासणी पुन्हा चालवा",
     aiPendingBadge: "AI तपासणी प्रलंबित — पुन्हा प्रयत्न उपलब्ध",
+    assistantBusy: "सहाय्यक सध्या व्यस्त आहे, कृपया पुन्हा प्रयत्न करा.",
+    retryMessage: "पुन्हा प्रयत्न करा",
+    consentPointToConfirm:
+      "धन्यवाद! तुमची तक्रार अंतिमरीत्या नोंदवण्यासाठी कृपया खालील मसुदा कार्डमधील 'पुष्टी करा आणि तक्रार नोंदवा' बटण दाबा.",
   },
 };
 

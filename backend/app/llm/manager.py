@@ -308,6 +308,10 @@ class OllamaProvider(BaseLLMProvider):
         )
 
 
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b"
+_DEPRECATED_GROQ_MODELS = {"llama-3.3-70b-versatile", "llama3-70b-8192", "llama3-8b-8192"}
+
+
 def parse_provider_spec(spec: str, settings: Settings) -> BaseLLMProvider | None:
     spec = spec.strip()
     if not spec:
@@ -320,20 +324,32 @@ def parse_provider_spec(spec: str, settings: Settings) -> BaseLLMProvider | None
     model = model.strip()
 
     if provider == "gemini":
+        if not settings.gemini_api_key.strip():
+            return None  # Silently skip unconfigured provider
         return GeminiProvider(
             model=model or "gemini-2.5-flash",
             api_key=settings.gemini_api_key,
             timeout=settings.llm_timeout_seconds,
         )
     if provider == "groq":
+        if not settings.groq_api_key.strip():
+            return None  # Silently skip unconfigured provider
+        if not model or model in _DEPRECATED_GROQ_MODELS:
+            if model in _DEPRECATED_GROQ_MODELS:
+                logger.info(
+                    "groq_deprecated_model_remapped from=%s to=%s", model, DEFAULT_GROQ_MODEL
+                )
+            model = DEFAULT_GROQ_MODEL
         return OpenAICompatibleProvider(
             provider_name="groq",
             base_url="https://api.groq.com/openai/v1",
-            model=model or "openai/gpt-oss-20b",
+            model=model,
             api_key=settings.groq_api_key,
             timeout=settings.llm_timeout_seconds,
         )
     if provider == "openrouter":
+        if not settings.openrouter_api_key.strip():
+            return None  # Silently skip unconfigured provider
         return OpenAICompatibleProvider(
             provider_name="openrouter",
             base_url="https://openrouter.ai/api/v1",
@@ -343,6 +359,8 @@ def parse_provider_spec(spec: str, settings: Settings) -> BaseLLMProvider | None
             extra_headers={"HTTP-Referer": "http://localhost:8000", "X-Title": "Complain Solver"},
         )
     if provider == "ollama":
+        if not settings.ollama_base_url.strip():
+            return None
         return OllamaProvider(
             model=model or settings.ollama_model,
             base_url=settings.ollama_base_url,
@@ -368,7 +386,7 @@ class LLMManager:
         *,
         settings: Settings | None = None,
         max_retries: int | None = None,
-        backoff_base_seconds: float = 0.5,
+        backoff_base_seconds: float = 0.35,
         cache_enabled: bool | None = None,
         cache_dir: str | Path | None = None,
     ) -> None:

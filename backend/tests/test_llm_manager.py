@@ -191,3 +191,22 @@ def test_structured_output_fails_after_repair_retry(tmp_path: Path) -> None:
     with pytest.raises(InvalidResponseError):
         mgr.generate_structured([{"role": "user", "content": "pothole"}], SampleDraft)
     assert primary.calls == 2
+
+
+def test_unconfigured_providers_silently_skipped_and_deprecated_groq_remapped(tmp_path: Path) -> None:
+    from backend.app.core.config import Settings
+
+    s = Settings(
+        llm_primary="gemini:gemini-2.5-flash",
+        llm_secondary="groq:llama-3.3-70b-versatile",
+        llm_tertiary="openrouter:google/gemini-2.0-flash-001",
+        gemini_api_key="fake-g",
+        groq_api_key="fake-q",
+        openrouter_api_key="",  # unconfigured -> must be skipped silently
+    )
+    mgr = LLMManager(settings=s, cache_enabled=False, cache_dir=tmp_path)
+    assert [(p.provider_name, p.model) for p in mgr.providers] == [
+        ("gemini", "gemini-2.5-flash"),
+        ("groq", "openai/gpt-oss-20b"),
+    ]
+

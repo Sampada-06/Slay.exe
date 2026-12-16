@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+import logging
 from typing import Any
 import uuid
 
@@ -44,6 +45,7 @@ from backend.app.services.events import event_bus, format_sse
 from backend.app.services.observability import build_trace_url, get_langfuse_client, redact_pii
 
 router = APIRouter(prefix="/api", tags=["grievances"])
+logger = logging.getLogger("complain_solver.api.grievances")
 
 AI_ESTIMATE_DISCLAIMER = (
     "AI summaries, confidence scores, and SLA breach risk scores are decision-support estimates, not verified facts."
@@ -225,9 +227,10 @@ def intake_turn(body: IntakeTurnRequest, db: Session = Depends(get_db)) -> dict[
         else:
             draft, llm_res = run_intake_turn(conv, db, llm_manager=mgr)
     except LLMError as exc:
+        logger.warning("intake_turn_llm_failed err=%s", exc)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Intake LLM temporarily unavailable; you may submit directly for human review ({exc})",
+            detail="ASSISTANT_BUSY",
         ) from exc
 
     return {
