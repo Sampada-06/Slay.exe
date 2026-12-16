@@ -2,14 +2,17 @@ import { useState } from "react";
 import { motion } from "framer-motion";
 import { Lock, Phone, ShieldCheck } from "lucide-react";
 import { api, setStoredToken, type UserSummary } from "@/lib/api";
+import { t, type UiLang } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 interface LoginViewProps {
   onLogin: (user: UserSummary) => void;
+  lang: UiLang;
+  onLangChange: (lang: UiLang) => void;
 }
 
-export function LoginView({ onLogin }: LoginViewProps) {
+export function LoginView({ onLogin, lang, onLangChange }: LoginViewProps) {
   const [mobile, setMobile] = useState("9000000001");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -31,31 +34,54 @@ export function LoginView({ onLogin }: LoginViewProps) {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-background px-4 py-12">
+    <div className="flex min-h-screen items-center justify-center overflow-x-hidden bg-background px-4 py-10">
       <motion.div
         initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.3 }}
-        className="w-full max-w-md space-y-6"
+        className="w-full max-w-md space-y-5"
       >
-        <div className="text-center space-y-2">
+        <div className="flex justify-center">
+          <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5">
+            {(
+              [
+                { code: "en", label: "EN" },
+                { code: "hi", label: "हिं" },
+                { code: "mr", label: "मरा" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.code}
+                type="button"
+                onClick={() => onLangChange(opt.code)}
+                className={`rounded px-2.5 py-1 text-xs font-medium ${
+                  lang === opt.code
+                    ? "bg-primary text-primary-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="space-y-2 text-center">
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/10 text-primary">
             <ShieldCheck className="h-6 w-6" />
           </div>
-          <h1 className="text-2xl font-bold tracking-tight">Complain Solver</h1>
-          <p className="text-sm text-muted-foreground">
-            Agentic Grievance Redressal Portal (English / हिंदी / मराठी)
-          </p>
+          <h1 className="text-2xl font-bold tracking-tight">{t(lang, "appTitle")}</h1>
+          <p className="text-sm text-muted-foreground">{t(lang, "appSubtitle")}</p>
         </div>
 
         <Card>
           <CardHeader>
-            <CardTitle className="text-lg">Sign in</CardTitle>
+            <CardTitle className="text-lg">{t(lang, "signIn")}</CardTitle>
           </CardHeader>
           <CardContent>
             <form onSubmit={handleSubmit} className="space-y-4">
               <div className="space-y-1.5">
-                <label className="text-xs font-medium text-muted-foreground">Mobile Number</label>
+                <label className="text-xs font-medium text-muted-foreground">{t(lang, "mobileLabel")}</label>
                 <div className="relative">
                   <Phone className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
                   <input
@@ -70,7 +96,7 @@ export function LoginView({ onLogin }: LoginViewProps) {
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-medium text-muted-foreground">Password</label>
+                <label className="text-xs font-medium text-muted-foreground">{t(lang, "passwordLabel")}</label>
                 <div className="relative">
                   <Lock className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
                   <input
@@ -91,11 +117,11 @@ export function LoginView({ onLogin }: LoginViewProps) {
               )}
 
               <Button type="submit" className="w-full" disabled={loading}>
-                {loading ? "Signing in..." : "Sign in"}
+                {loading ? t(lang, "signingIn") : t(lang, "signIn")}
               </Button>
             </form>
 
-            <div className="mt-5 rounded-md bg-muted/60 p-3 text-xs text-muted-foreground space-y-1">
+            <div className="mt-5 space-y-1 rounded-md bg-muted/60 p-3 text-xs text-muted-foreground">
               <p className="font-medium text-foreground">Synthetic demo accounts (set passwords in .env):</p>
               <div className="flex flex-wrap gap-2 pt-1">
                 <button

@@ -451,3 +451,164 @@ def test_rag_precedents_only_from_resolved_rows() -> None:
     assert [c["grievance_id"] for c in cited] == ["GRV-RES1", "GRV-CLS2"]
     assert all(c["resolution_text"].strip() for c in cited)
 
+
+def test_role_gating_citizen_isolation_and_officer_endpoints(tmp_path: Path) -> None:
+    """Item 6: Citizen cannot call officer endpoints or read another citizen's grievance."""
+    from backend.app.core.security import hash_password
+    from backend.app.models.models import User
+
+    SessionCls, passwords = _make_seeded_db(tmp_path)
+    with SessionCls() as db:
+        citizen_b = User(
+            name="Other Citizen (Demo)",
+            mobile="9000000099",
+            password_hash=hash_password("citb-pass"),
+            role="citizen",
+            is_active=True,
+        )
+        db.add(citizen_b)
+        db.commit()
+
+    def override_get_db():
+        db = SessionCls()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        client = TestClient(app)
+        tok_a = client.post("/api/auth/login", json={"mobile": "9000000001", "password": passwords["citizen"]}).json()["access_token"]
+        tok_b = client.post("/api/auth/login", json={"mobile": "9000000099", "password": "citb-pass"}).json()["access_token"]
+        hdr_a = {"Authorization": f"Bearer {tok_a}"}
+        hdr_b = {"Authorization": f"Bearer {tok_b}"}
+
+        # Citizen A creates a grievance
+        created = client.post(
+            "/api/grievances",
+            headers=hdr_a,
+            json={
+                "complaint_text": "Pothole on Bhokar road near bus stand.",
+                "category_id": "C001",
+                "broad_location_taluka": "Bhokar",
+                "confidence": 0.9,
+                "confirmed": True,
+            },
+        )
+        assert created.status_code == 201
+        code_a = created.json()["grievance"]["grievance_code"]
+
+        # Citizen A cannot call officer/admin endpoints
+        assert client.get("/api/dashboard/stats", headers=hdr_a).status_code == 403
+        assert client.get("/api/incidents", headers=hdr_a).status_code == 403
+        assert client.post("/api/admin/run-sla-scan", headers=hdr_a).status_code == 403
+        assert (
+            client.patch(
+                f"/api/grievances/{code_a}/status",
+                headers=hdr_a,
+                json={"to_status": "IN_PROGRESS", "reason": "Unauthorized citizen try"},
+            ).status_code
+            == 403
+        )
+
+        # Citizen B cannot read, confirm, or dispute Citizen A's grievance
+        assert client.get(f"/api/grievances/{code_a}", headers=hdr_b).status_code == 403
+        assert client.post(f"/api/grievances/{code_a}/confirm", headers=hdr_b).status_code == 403
+        assert (
+            client.post(f"/api/grievances/{code_a}/dispute", headers=hdr_b, json={"reason": "Not mine"}).status_code
+            == 403
+        )
+        # Citizen B's list does NOT contain Citizen A's grievance
+        list_b = client.get("/api/grievances", headers=hdr_b).json()
+        assert all(item["grievance_code"] != code_a for item in list_b)
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_scenario_c_three_reporters_grouped_and_pre_breach_escalation(tmp_path: Path) -> None:
+    """Items 3, 4, 9: Three reporters grouped into one incident (distinct IDs) + pre-breach SLA escalation."""
+    from datetime import datetime, timedelta, timezone
+    from backend.app.models.models import Escalation, Notification
+    from backend.app.services.escalation_scheduler import scan_and_escalate_sla_risks
+
+    SessionCls, _ = _make_seeded_db(tmp_path)
+    with SessionCls() as db:
+        codes = []
+        for idx, txt in enumerate(
+            [
+                "Major water pipeline burst near Ardhapur Town market flooding the street since morning.",
+                "Huge drinking water pipe burst near Ardhapur Town market has flooded the road since morning.",
+                "Water supply pipeline burst near Ardhapur Town market flooding the whole street.",
+            ],
+            start=1,
+        ):
+            g = Grievance(
+                grievance_code=f"GRV-SCENC-{idx}",
+                complaint_text=txt,
+                language="en",
+                category_id="C003",
+                broad_location_taluka="Ardhapur",
+                broad_location_locality="Ardhapur Town",
+                status="SUBMITTED",
+                urgency="HIGH",
+                confidence=0.92,
+            )
+            db.add(g)
+            db.commit()
+            db.refresh(g)
+            run_grievance_pipeline(
+                db,
+                g,
+                embedding_model="sentence-transformers/all-MiniLM-L6-v2",
+                dev_english_only=True,
+                enable_langfuse=False,
+            )
+            db.refresh(g)
+            codes.append(g.grievance_code)
+
+        rows = db.execute(select(Grievance).where(Grievance.grievance_code.in_(codes))).scalars().all()
+        assert len(rows) == 3
+        incident_ids = {r.incident_id for r in rows}
+        assert len(incident_ids) == 1 and None not in incident_ids
+        assert len({r.grievance_code for r in rows}) == 3  # distinct IDs preserved
+
+        # Simulate one case approaching its SLA deadline (4h left, synthetic) BEFORE deadline passes
+        target = rows[0]
+        target.sla_deadline = datetime.now(timezone.utc) + timedelta(hours=4)
+        db.commit()
+
+        escalated = scan_and_escalate_sla_risks(db, near_deadline_hours=24.0, send_webhook_http=False)
+        assert any(e["grievance_code"] == target.grievance_code for e in escalated)
+        db.refresh(target)
+        assert target.status == "ESCALATED"
+
+        esc_row = db.execute(select(Escalation).where(Escalation.grievance_id == target.id)).scalar_one_or_none()
+        assert esc_row is not None and esc_row.escalated_by == "AI_SYSTEM"
+
+        audit_row = (
+            db.execute(
+                select(AuditLog).where(
+                    AuditLog.grievance_id == target.id,
+                    AuditLog.action == "pre_breach_sla_escalation",
+                )
+            )
+            .scalars()
+            .first()
+        )
+        assert audit_row is not None and audit_row.actor == "AI_SYSTEM"
+
+        wh_row = (
+            db.execute(
+                select(Notification).where(
+                    Notification.grievance_id == target.id,
+                    Notification.channel == "mock_webhook",
+                    Notification.message.contains("grievance.pre_breach_escalation"),
+                )
+            )
+            .scalars()
+            .first()
+        )
+        assert wh_row is not None
+
+

@@ -78,6 +78,7 @@ export interface GrievanceItem {
   breach_risk_score: number | null;
   breach_risk_reason: string | null;
   trace_id: string | null;
+  trace_url: string | null;
   ai_disclaimer: string;
   created_at: string | null;
   updated_at: string | null;
@@ -118,6 +119,16 @@ export interface GrievanceDetailResponse {
   }>;
 }
 
+export interface DepartmentBottleneck {
+  department_id: string;
+  department_name: string;
+  open_count: number;
+  historical_breach_rate: number;
+  historical_median_days: number | null;
+  bottleneck_score: number;
+  insight: string;
+}
+
 export interface DashboardStats {
   total_grievances: number;
   by_status: Record<string, number>;
@@ -125,6 +136,29 @@ export interface DashboardStats {
   open_escalations: number;
   duplicate_incidents: number;
   department_open_load: Array<{ department_id: string; open_count: number }>;
+  department_bottlenecks: DepartmentBottleneck[];
+}
+
+export interface IncidentGroup {
+  id: number;
+  incident_code: string;
+  title: string;
+  category_id: string | null;
+  broad_location_taluka: string | null;
+  broad_location_locality: string | null;
+  status: string;
+  grievance_count: number;
+  grievances: Array<{
+    grievance_code: string;
+    status: string;
+    awaiting_human_review: boolean;
+    review_status_label: string;
+    priority: string;
+    complaint_text: string;
+    similarity_score: number | null;
+    created_at: string | null;
+  }>;
+  created_at: string | null;
 }
 
 export interface AgentEvent {
@@ -238,6 +272,15 @@ export const api = {
   },
   dashboardStats() {
     return request<DashboardStats>("/api/dashboard/stats");
+  },
+  listIncidents() {
+    return request<IncidentGroup[]>("/api/incidents");
+  },
+  runSlaScan(near_deadline_hours = 24.0) {
+    return request<{ escalated_count: number; escalated: Array<Record<string, unknown>> }>(
+      `/api/admin/run-sla-scan?near_deadline_hours=${near_deadline_hours}`,
+      { method: "POST" }
+    );
   },
   mockWebhookEvents() {
     return request<{ count: number; events: Array<Record<string, unknown>> }>(

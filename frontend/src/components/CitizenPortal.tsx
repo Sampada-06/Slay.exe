@@ -18,6 +18,7 @@ import {
   type GrievanceItem,
   type IntakeDraft,
 } from "@/lib/api";
+import { t, type UiLang } from "@/lib/i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -35,16 +36,18 @@ interface SpeechRecognitionLike {
   onend: (() => void) | null;
 }
 
-export function CitizenPortal() {
+interface CitizenPortalProps {
+  lang: UiLang;
+}
+
+export function CitizenPortal({ lang }: CitizenPortalProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([
-    {
-      role: "assistant",
-      content:
-        "Namaste! Describe your grievance in English, हिंदी, or मराठी (type or tap the mic). I will prepare a structured draft for your confirmation before submission.",
-    },
+    { role: "assistant", content: t(lang, "welcomeGreeting") },
   ]);
   const [input, setInput] = useState("");
-  const [speechLang, setSpeechLang] = useState<SpeechLang>("mr-IN");
+  const [speechLang, setSpeechLang] = useState<SpeechLang>(
+    lang === "mr" ? "mr-IN" : lang === "hi" ? "hi-IN" : "en-IN"
+  );
   const [listening, setListening] = useState(false);
   const [sending, setSending] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -61,6 +64,15 @@ export function CitizenPortal() {
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const eventSourceRef = useRef<EventSource | null>(null);
+
+  useEffect(() => {
+    setSpeechLang(lang === "mr" ? "mr-IN" : lang === "hi" ? "hi-IN" : "en-IN");
+    setMessages((prev) =>
+      prev.length === 1 && prev[0].role === "assistant"
+        ? [{ role: "assistant", content: t(lang, "welcomeGreeting") }]
+        : prev
+    );
+  }, [lang]);
 
   async function refreshMyGrievances() {
     setLoadingList(true);
@@ -191,6 +203,7 @@ export function CitizenPortal() {
       setActionMsg(`Submitted ${code} — status: ${created.grievance.status} (${created.grievance.review_status_label})`);
       subscribeToSse(code);
       setDraft(null);
+      setMessages([{ role: "assistant", content: t(lang, "welcomeGreeting") }]);
       await refreshMyGrievances();
     } catch (err) {
       setChatError(err instanceof Error ? err.message : "Submission failed");
@@ -225,16 +238,14 @@ export function CitizenPortal() {
   }
 
   return (
-    <div className="grid gap-6 lg:grid-cols-12">
+    <div className="grid min-w-0 gap-5 lg:grid-cols-12">
       {/* Left: Conversational Intake Chat */}
-      <div className="space-y-4 lg:col-span-7">
+      <div className="min-w-0 space-y-4 lg:col-span-7">
         <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-3">
-            <div>
-              <CardTitle className="text-lg">Citizen Grievance Assistant</CardTitle>
-              <p className="text-xs text-muted-foreground">
-                Speak or type in English, हिंदी, or मराठी. Nothing is submitted until you confirm.
-              </p>
+          <CardHeader className="flex flex-wrap items-center justify-between gap-2 pb-3">
+            <div className="min-w-0">
+              <CardTitle className="text-lg">{t(lang, "assistantTitle")}</CardTitle>
+              <p className="text-xs text-muted-foreground">{t(lang, "assistantSubtitle")}</p>
             </div>
             <select
               value={speechLang}
@@ -248,7 +259,7 @@ export function CitizenPortal() {
             </select>
           </CardHeader>
           <CardContent className="space-y-4">
-            <div className="max-h-80 space-y-3 overflow-y-auto rounded-lg border border-border bg-muted/30 p-3">
+            <div className="max-h-72 space-y-3 overflow-y-auto rounded-lg border border-border bg-muted/30 p-3">
               {messages.map((m, i) => (
                 <motion.div
                   key={i}
@@ -257,7 +268,7 @@ export function CitizenPortal() {
                   className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}
                 >
                   <div
-                    className={`max-w-[85%] rounded-2xl px-3.5 py-2 text-sm ${
+                    className={`max-w-[88%] break-words rounded-2xl px-3.5 py-2 text-sm ${
                       m.role === "user"
                         ? "bg-primary text-primary-foreground"
                         : "border border-border bg-card text-foreground"
@@ -270,7 +281,7 @@ export function CitizenPortal() {
               {sending && (
                 <div className="flex items-center gap-2 text-xs text-muted-foreground">
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  Intake agent analyzing your message...
+                  {t(lang, "analyzing")}
                 </div>
               )}
             </div>
@@ -281,13 +292,14 @@ export function CitizenPortal() {
               </div>
             )}
 
-            <form onSubmit={handleSendTurn} className="flex gap-2">
+            <form onSubmit={handleSendTurn} className="flex min-w-0 gap-2">
               <Button
                 type="button"
                 variant={listening ? "default" : "outline"}
                 size="default"
                 onClick={toggleVoiceInput}
                 title="Voice input"
+                className="shrink-0 px-3"
               >
                 {listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
               </Button>
@@ -295,12 +307,18 @@ export function CitizenPortal() {
                 type="text"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder="Describe your complaint and taluka/locality..."
-                className="flex-1 rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                placeholder={t(lang, "inputPlaceholder")}
+                className="min-w-0 flex-1 rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
               />
-              <Button type="submit" disabled={sending || !input.trim()}>
+              <Button
+                type="submit"
+                disabled={sending || !input.trim()}
+                className="shrink-0"
+                aria-label={t(lang, "send")}
+                title={t(lang, "send")}
+              >
                 <Send className="h-4 w-4" />
-                Send
+                <span className="hidden sm:inline">{t(lang, "send")}</span>
               </Button>
             </form>
           </CardContent>
@@ -311,18 +329,18 @@ export function CitizenPortal() {
           <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
             <Card className="border-primary/40">
               <CardHeader className="pb-2">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <CardTitle className="flex items-center gap-2 text-base">
                     <Sparkles className="h-4 w-4 text-primary" />
-                    Structured Draft (AI Estimate)
+                    {t(lang, "draftTitle")}
                   </CardTitle>
                   <Badge variant={draft.ready_for_confirmation ? "success" : "warning"}>
-                    {draft.ready_for_confirmation ? "Ready for confirmation" : "Details needed"}
+                    {draft.ready_for_confirmation ? t(lang, "readyConfirm") : t(lang, "detailsNeeded")}
                   </Badge>
                 </div>
               </CardHeader>
               <CardContent className="space-y-3 text-sm">
-                <div className="grid grid-cols-2 gap-2 text-xs">
+                <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
                   <div>
                     <span className="text-muted-foreground">Category:</span>{" "}
                     <span className="font-medium">
@@ -344,18 +362,20 @@ export function CitizenPortal() {
                     <span className="font-medium">{Math.round(draft.confidence * 100)}%</span>
                   </div>
                 </div>
-                <p className="rounded bg-muted/50 p-2 text-xs text-muted-foreground">{draft.description}</p>
+                <p className="break-words rounded bg-muted/50 p-2 text-xs text-muted-foreground">
+                  {draft.description}
+                </p>
                 {draft.missing_details.length > 0 && (
                   <p className="text-xs text-amber-700">
                     Missing details: {draft.missing_details.join(", ")}
                   </p>
                 )}
-                <div className="flex items-center justify-between pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   <span className="text-[11px] text-muted-foreground">
                     AI fields are estimates. Explicit confirmation is required to submit.
                   </span>
                   <Button size="sm" onClick={handleConfirmSubmit} disabled={submitting}>
-                    {submitting ? "Submitting..." : "Confirm & Submit Grievance"}
+                    {submitting ? t(lang, "submitting") : t(lang, "confirmSubmit")}
                   </Button>
                 </div>
               </CardContent>
@@ -367,7 +387,9 @@ export function CitizenPortal() {
         {activeCode && sseEvents.length > 0 && (
           <Card>
             <CardHeader className="pb-2">
-              <CardTitle className="text-base">Live Agent Pipeline ({activeCode})</CardTitle>
+              <CardTitle className="text-base">
+                {t(lang, "livePipeline")} ({activeCode})
+              </CardTitle>
             </CardHeader>
             <CardContent className="space-y-1.5 text-xs">
               {sseEvents
@@ -380,7 +402,7 @@ export function CitizenPortal() {
                     className="flex items-start gap-2 rounded border border-border bg-muted/20 px-2.5 py-1.5"
                   >
                     <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                    <div>
+                    <div className="min-w-0 break-words">
                       <span className="font-semibold uppercase text-foreground">{ev.agent}: </span>
                       <span className="text-muted-foreground">{ev.message}</span>
                     </div>
@@ -392,23 +414,23 @@ export function CitizenPortal() {
       </div>
 
       {/* Right: My Grievances Tracker */}
-      <div className="space-y-4 lg:col-span-5">
+      <div className="min-w-0 space-y-4 lg:col-span-5">
         <Card>
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-3">
-            <CardTitle className="text-lg">My Grievances</CardTitle>
+            <CardTitle className="text-lg">{t(lang, "myGrievances")}</CardTitle>
             <Button variant="outline" size="sm" onClick={refreshMyGrievances} disabled={loadingList}>
               <RefreshCw className={`h-3.5 w-3.5 ${loadingList ? "animate-spin" : ""}`} />
-              Refresh
+              {t(lang, "refresh")}
             </Button>
           </CardHeader>
           <CardContent className="space-y-3">
             {actionMsg && (
-              <div className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+              <div className="break-words rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
                 {actionMsg}
               </div>
             )}
             {grievances.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No grievances submitted yet.</p>
+              <p className="text-sm text-muted-foreground">{t(lang, "noGrievances")}</p>
             ) : (
               grievances.map((g) => (
                 <div key={g.grievance_code} className="space-y-2 rounded-lg border border-border p-3 text-xs">
@@ -421,7 +443,7 @@ export function CitizenPortal() {
                       </Badge>
                     </div>
                   </div>
-                  <p className="text-foreground">{g.complaint_text}</p>
+                  <p className="break-words text-foreground">{g.complaint_text}</p>
                   <div className="flex flex-wrap gap-2 text-[11px] text-muted-foreground">
                     <span>Taluka: {g.broad_location_taluka || "N/A"}</span>
                     <span>Priority: {g.priority}</span>
@@ -430,19 +452,19 @@ export function CitizenPortal() {
                   {g.sensitive && (
                     <div className="flex items-center gap-1.5 rounded bg-amber-50 px-2 py-1 text-[11px] text-amber-800">
                       <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
-                      Sensitive / Identity-Hiding — kept in mandatory human review.
+                      {t(lang, "sensitiveNotice")}
                     </div>
                   )}
-                  {g.draft_resolution && (
-                    <div className="whitespace-pre-line rounded bg-muted/50 p-2 text-[11px] text-foreground">
-                      {g.draft_resolution}
+                  {(g.resolution_text || g.draft_resolution) && (
+                    <div className="whitespace-pre-line break-words rounded bg-muted/50 p-2 text-[11px] text-foreground">
+                      {g.resolution_text || g.draft_resolution}
                     </div>
                   )}
-                  {g.status === "RESOLUTION_SUBMITTED" && (
+                  {(g.status === "RESOLUTION_SUBMITTED" || g.status === "RESOLVED") && (
                     <div className="space-y-2 pt-1">
-                      <div className="flex gap-2">
+                      <div className="flex flex-wrap gap-2">
                         <Button size="sm" onClick={() => handleConfirmResolution(g.grievance_code)}>
-                          Confirm Resolution
+                          {t(lang, "confirmResolution")}
                         </Button>
                         <Button
                           size="sm"
@@ -452,20 +474,20 @@ export function CitizenPortal() {
                           }
                         >
                           <AlertTriangle className="h-3.5 w-3.5" />
-                          Dispute &amp; Reopen
+                          {t(lang, "disputeReopen")}
                         </Button>
                       </div>
                       {disputeTarget === g.grievance_code && (
-                        <div className="flex gap-2">
+                        <div className="flex flex-wrap gap-2">
                           <input
                             type="text"
                             value={disputeReason}
                             onChange={(e) => setDisputeReason(e.target.value)}
                             placeholder="Why is this unresolved?"
-                            className="flex-1 rounded border border-input bg-background px-2 py-1 text-xs"
+                            className="min-w-0 flex-1 rounded border border-input bg-background px-2 py-1 text-xs"
                           />
                           <Button size="sm" variant="secondary" onClick={() => handleDisputeSubmit(g.grievance_code)}>
-                            Submit Dispute
+                            {t(lang, "submitDispute")}
                           </Button>
                         </div>
                       )}

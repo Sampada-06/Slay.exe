@@ -65,11 +65,35 @@ def redact_pii(data: Any) -> Any:
 
 
 _langfuse_client: Langfuse | None = None
+_cached_project_id: str | None = None
 
 
 def is_langfuse_configured(settings: Settings | None = None) -> bool:
     s = settings or get_settings()
     return bool(s.langfuse_public_key.strip() and s.langfuse_secret_key.strip())
+
+
+def build_trace_url(trace_id: str | None, settings: Settings | None = None) -> str | None:
+    """Build a clickable Langfuse Cloud trace URL from trace_id without blocking on network errors."""
+    global _cached_project_id
+    if not trace_id:
+        return None
+    s = settings or get_settings()
+    if not is_langfuse_configured(s):
+        return None
+    host = (s.langfuse_host.strip() or "https://cloud.langfuse.com").rstrip("/")
+    if _cached_project_id:
+        return f"{host}/project/{_cached_project_id}/traces/{trace_id}"
+    lf = get_langfuse_client(s)
+    if lf is not None:
+        try:
+            url = lf.get_trace_url(trace_id=trace_id)
+            if url and "/project/" in url:
+                _cached_project_id = url.split("/project/", 1)[1].split("/", 1)[0]
+            return url
+        except Exception:
+            pass
+    return f"{host}/traces/{trace_id}"
 
 
 def get_langfuse_client(settings: Settings | None = None) -> Langfuse | None:

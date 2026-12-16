@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -17,6 +18,7 @@ from backend.app.api.webhooks import router as webhooks_router
 from backend.app.core.config import get_settings
 from backend.app.db.session import SessionLocal, get_db, init_db
 from backend.app.llm.manager import LLMExhaustedError, LLMManager
+from backend.app.services.escalation_scheduler import sla_escalation_loop
 from backend.app.services.observability import (
     get_langfuse_client,
     is_langfuse_configured,
@@ -30,7 +32,13 @@ async def lifespan(_app: FastAPI):
     init_db()
     with SessionLocal() as db:
         seed_default_users(db)
+    sla_task = asyncio.create_task(sla_escalation_loop(interval_seconds=60.0))
     yield
+    sla_task.cancel()
+    try:
+        await sla_task
+    except asyncio.CancelledError:
+        pass
     lf = get_langfuse_client()
     if lf is not None:
         try:

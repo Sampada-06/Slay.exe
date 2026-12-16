@@ -31,12 +31,17 @@ from backend.app.models.models import (
     Grievance,
     GrievanceCategory,
     Incident,
+    IncidentGrievance,
     Notification,
     StatusHistory,
     User,
 )
+from backend.app.services.escalation_scheduler import (
+    compute_department_bottlenecks,
+    scan_and_escalate_sla_risks,
+)
 from backend.app.services.events import event_bus, format_sse
-from backend.app.services.observability import get_langfuse_client, redact_pii
+from backend.app.services.observability import build_trace_url, get_langfuse_client, redact_pii
 
 router = APIRouter(prefix="/api", tags=["grievances"])
 
@@ -136,6 +141,7 @@ def _serialize_grievance(g: Grievance, db: Session) -> dict[str, Any]:
         "breach_risk_score": g.breach_risk_score,
         "breach_risk_reason": g.breach_risk_reason,
         "trace_id": g.trace_id,
+        "trace_url": build_trace_url(g.trace_id),
         "ai_disclaimer": AI_ESTIMATE_DISCLAIMER,
         "created_at": g.created_at.isoformat() if g.created_at else None,
         "updated_at": g.updated_at.isoformat() if g.updated_at else None,
@@ -609,4 +615,76 @@ def dashboard_stats(
         "open_escalations": open_escalations,
         "duplicate_incidents": total_incidents,
         "department_open_load": dept_open_load,
+        "department_bottlenecks": compute_department_bottlenecks(db, limit=5),
     }
+
+
+@router.get("/incidents")
+def list_incidents(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    """Officer/Admin view of duplicate incident groups with every linked grievance's own ID and status."""
+    if current_user.role not in {"officer", "admin"}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Officer or Admin role required")
+
+    incidents = db.execute(select(Incident).order_by(Incident.created_at.desc()).limit(50)).scalars().all()
+    results: list[dict[str, Any]] = []
+    for inc in incidents:
+        links = (
+            db.execute(
+                select(IncidentGrievance, Grievance)
+                .join(Grievance, IncidentGrievance.grievance_id == Grievance.id)
+                .where(IncidentGrievance.incident_id == inc.id)
+                .order_by(Grievance.created_at.asc())
+            )
+            .all()
+        )
+        grievance_rows = []
+        for link, g in links:
+            awaiting, label = _compute_review_status_label(g)
+            grievance_rows.append(
+                {
+                    "grievance_code": g.grievance_code,
+                    "status": g.status,
+                    "awaiting_human_review": awaiting,
+                    "review_status_label": label,
+                    "priority": g.priority,
+                    "complaint_text": g.complaint_text,
+                    "similarity_score": link.similarity_score,
+                    "created_at": g.created_at.isoformat() if g.created_at else None,
+                }
+            )
+        results.append(
+            {
+                "id": inc.id,
+                "incident_code": inc.incident_code,
+                "title": inc.title,
+                "category_id": inc.category_id,
+                "broad_location_taluka": inc.broad_location_taluka,
+                "broad_location_locality": inc.broad_location_locality,
+                "status": inc.status,
+                "grievance_count": len(grievance_rows),
+                "grievances": grievance_rows,
+                "created_at": inc.created_at.isoformat() if inc.created_at else None,
+            }
+        )
+    return results
+
+
+@router.post("/admin/run-sla-scan")
+def trigger_sla_scan(
+    near_deadline_hours: float = 24.0,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Officer/Admin endpoint to trigger pre-breach SLA escalation scan on demand."""
+    if current_user.role not in {"officer", "admin"}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Officer or Admin role required")
+
+    escalated = scan_and_escalate_sla_risks(
+        db,
+        near_deadline_hours=near_deadline_hours,
+        send_webhook_http=False,
+    )
+    return {"escalated_count": len(escalated), "escalated": escalated}
