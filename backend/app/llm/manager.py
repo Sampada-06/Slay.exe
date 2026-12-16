@@ -23,6 +23,30 @@ logger = logging.getLogger("complain_solver.llm")
 
 TModel = TypeVar("TModel", bound=BaseModel)
 
+# Process-wide daily counters & recent fallback events for Admin AI Monitoring
+_GLOBAL_DAILY_USAGE: dict[str, dict[str, int]] = defaultdict(
+    lambda: {
+        "calls": 0,
+        "cache_hits": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "fallbacks": 0,
+    }
+)
+_GLOBAL_FALLBACK_EVENTS: list[dict[str, Any]] = []
+_MAX_FALLBACK_EVENTS = 50
+
+
+def get_global_llm_monitoring_stats(day: str | None = None) -> dict[str, Any]:
+    """Return today's aggregated LLM call/token counters and recent provider fallback events."""
+    key = day or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    return {
+        "date": key,
+        "usage": dict(_GLOBAL_DAILY_USAGE[key]),
+        "fallback_events": list(reversed(_GLOBAL_FALLBACK_EVENTS[-20:])),
+    }
+
 
 class LLMError(Exception):
     """Base exception for LLM provider failures."""
@@ -475,12 +499,15 @@ class LLMManager:
     ) -> LLMCallResult:
         should_cache = self.cache_enabled if use_cache is None else use_cache
         cache_key = self._cache_key(messages, temperature, json_mode, schema_name=schema_name)
-        day_stats = self._daily_usage[self._today_key()]
+        day_key = self._today_key()
+        day_stats = self._daily_usage[day_key]
+        global_stats = _GLOBAL_DAILY_USAGE[day_key]
 
         if should_cache:
             cached = self._read_cache(cache_key)
             if cached is not None:
                 day_stats["cache_hits"] += 1
+                global_stats["cache_hits"] += 1
                 logger.info(
                     "llm_call cached=True provider=%s model=%s",
                     cached.provider,
@@ -510,6 +537,25 @@ class LLMManager:
                     day_stats["prompt_tokens"] += result.prompt_tokens
                     day_stats["completion_tokens"] += result.completion_tokens
                     day_stats["total_tokens"] += result.total_tokens
+
+                    global_stats["calls"] += 1
+                    global_stats["prompt_tokens"] += result.prompt_tokens
+                    global_stats["completion_tokens"] += result.completion_tokens
+                    global_stats["total_tokens"] += result.total_tokens
+                    if result.fallback_used:
+                        global_stats["fallbacks"] += 1
+                        _GLOBAL_FALLBACK_EVENTS.append(
+                            {
+                                "timestamp": datetime.now(timezone.utc).isoformat(),
+                                "resolved_provider": result.provider,
+                                "resolved_model": result.model,
+                                "attempts": result.attempts,
+                                "latency_ms": round(result.latency_ms, 1),
+                                "prior_errors": list(errors[-3:]),
+                            }
+                        )
+                        if len(_GLOBAL_FALLBACK_EVENTS) > _MAX_FALLBACK_EVENTS:
+                            del _GLOBAL_FALLBACK_EVENTS[:-_MAX_FALLBACK_EVENTS]
 
                     logger.info(
                         "llm_call provider=%s model=%s tokens=%d latency_ms=%.2f fallback=%s attempts=%d",

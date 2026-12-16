@@ -282,15 +282,19 @@ def test_status_transition_validation_and_confirm_dispute_api(tmp_path: Path, mo
     try:
         client = TestClient(app)
 
-        # Login citizen & officer
+        # Login citizen, officer & admin
         cit_token = client.post(
             "/api/auth/login", json={"mobile": "9000000001", "password": passwords["citizen"]}
         ).json()["access_token"]
         off_token = client.post(
             "/api/auth/login", json={"mobile": "9000000002", "password": passwords["officer"]}
         ).json()["access_token"]
+        adm_token = client.post(
+            "/api/auth/login", json={"mobile": "9000000003", "password": passwords["admin"]}
+        ).json()["access_token"]
         cit_hdr = {"Authorization": f"Bearer {cit_token}"}
         off_hdr = {"Authorization": f"Bearer {off_token}"}
+        adm_hdr = {"Authorization": f"Bearer {adm_token}"}
 
         # 1. Submitting without confirmed=True must be rejected (400)
         unconfirmed = client.post(
@@ -350,20 +354,23 @@ def test_status_transition_validation_and_confirm_dispute_api(tmp_path: Path, mo
         assert disputed.status_code == 200
         assert disputed.json()["grievance"]["status"] == "REOPENED"
 
-        # 4. Officer invalid transition (REOPENED -> CLOSED directly) rejected with 409
+        # 4. Admin invalid transition (REOPENED -> CLOSED directly) rejected with 409
         bad_trans = client.patch(
             f"/api/grievances/{code2}/status",
-            headers=off_hdr,
+            headers=adm_hdr,
             json={"to_status": "CLOSED", "reason": "Trying invalid direct close"},
         )
         assert bad_trans.status_code == 409
 
-        # 5. Real DB dashboard stats
-        stats = client.get("/api/dashboard/stats", headers=off_hdr)
+        # 5. Real DB dashboard stats (admin sees all departments; officer sees only their department D001)
+        stats = client.get("/api/dashboard/stats", headers=adm_hdr)
         assert stats.status_code == 200
         assert stats.json()["total_grievances"] == 2
         assert stats.json()["by_status"]["CLOSED"] == 1
         assert stats.json()["by_status"]["REOPENED"] == 1
+        off_stats = client.get("/api/dashboard/stats", headers=off_hdr)
+        assert off_stats.status_code == 200
+        assert off_stats.json()["total_grievances"] == 1
 
         # 6. SSE event stream emits real agent started/finished events
         sse_resp = client.get(f"/api/grievances/{code1}/events")
@@ -718,6 +725,126 @@ def test_failure_drills_all_llms_down_and_embedding_failure(tmp_path: Path) -> N
         assert res_emb["policy_decision"] == "HUMAN_REVIEW"
         assert res_emb["policy_rule"] == "POLICY_EMBEDDING_FAILED_HUMAN_REVIEW"
         assert g_emb.status not in {"RESOLUTION_SUBMITTED", "RESOLVED", "CLOSED"}
+
+
+def test_officer_department_isolation_and_admin_only_endpoints(tmp_path: Path) -> None:
+    """Backend enforces officer department scoping and blocks officers from admin-only endpoints."""
+    SessionLocal, passwords = _make_seeded_db(tmp_path)
+
+    def override_get_db():
+        db = SessionLocal()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        client = TestClient(app)
+        cit_token = client.post(
+            "/api/auth/login", json={"mobile": "9000000001", "password": passwords["citizen"]}
+        ).json()["access_token"]
+        off_login = client.post(
+            "/api/auth/login", json={"mobile": "9000000002", "password": passwords["officer"]}
+        ).json()
+        adm_token = client.post(
+            "/api/auth/login", json={"mobile": "9000000003", "password": passwords["admin"]}
+        ).json()["access_token"]
+
+        assert off_login["user"]["department_id"] == "D001"
+        assert off_login["user"]["department_name"]
+
+        cit_hdr = {"Authorization": f"Bearer {cit_token}"}
+        off_hdr = {"Authorization": f"Bearer {off_login['access_token']}"}
+        adm_hdr = {"Authorization": f"Bearer {adm_token}"}
+
+        # Grievance 1 -> C001 (D001 Public Works, officer's department)
+        g1 = client.post(
+            "/api/grievances",
+            headers=cit_hdr,
+            json={
+                "complaint_text": "Deep pothole near Nanded station road.",
+                "category_id": "C001",
+                "broad_location_taluka": "Nanded",
+                "confidence": 0.91,
+                "confirmed": True,
+            },
+        )
+        assert g1.status_code == 201, g1.text
+        code_d001 = g1.json()["grievance"]["grievance_code"]
+        assert g1.json()["grievance"]["department_id"] == "D001"
+        assert g1.json()["grievance"]["department_name"]
+
+        # Grievance 2 -> C005 (D003, another department)
+        g2 = client.post(
+            "/api/grievances",
+            headers=cit_hdr,
+            json={
+                "complaint_text": "Streetlight not working near Ardhapur market.",
+                "category_id": "C005",
+                "broad_location_taluka": "Ardhapur",
+                "confidence": 0.90,
+                "confirmed": True,
+            },
+        )
+        assert g2.status_code == 201, g2.text
+        code_d003 = g2.json()["grievance"]["grievance_code"]
+        assert g2.json()["grievance"]["department_id"] != "D001"
+
+        # Officer list is strictly limited to D001 even if another department_id is requested
+        off_list = client.get("/api/grievances", headers=off_hdr)
+        assert off_list.status_code == 200
+        assert [row["grievance_code"] for row in off_list.json()] == [code_d001]
+
+        off_list_sneaky = client.get(
+            f"/api/grievances?department_id={g2.json()['grievance']['department_id']}",
+            headers=off_hdr,
+        )
+        assert off_list_sneaky.status_code == 200
+        assert [row["grievance_code"] for row in off_list_sneaky.json()] == [code_d001]
+
+        # Officer can view D001 detail but gets 403 on another department's grievance
+        assert client.get(f"/api/grievances/{code_d001}", headers=off_hdr).status_code == 200
+        assert client.get(f"/api/grievances/{code_d003}", headers=off_hdr).status_code == 403
+        assert (
+            client.patch(
+                f"/api/grievances/{code_d003}/status",
+                headers=off_hdr,
+                json={"to_status": "ESCALATED", "reason": "Cross-dept attempt"},
+            ).status_code
+            == 403
+        )
+
+        # Officer dashboard stats are scoped to D001 and omit admin bottlenecks
+        off_stats = client.get("/api/dashboard/stats", headers=off_hdr).json()
+        assert off_stats["total_grievances"] == 1
+        assert off_stats["department_bottlenecks"] == []
+
+        # Officer is blocked (403) from all admin-only endpoints
+        assert client.post("/api/admin/run-sla-scan", headers=off_hdr).status_code == 403
+        assert client.get("/api/admin/audit-logs", headers=off_hdr).status_code == 403
+        assert client.get("/api/admin/ai-monitoring", headers=off_hdr).status_code == 403
+
+        # Admin sees all departments + admin-only endpoints
+        adm_list = client.get("/api/grievances", headers=adm_hdr)
+        assert adm_list.status_code == 200
+        assert {row["grievance_code"] for row in adm_list.json()} == {code_d001, code_d003}
+
+        adm_stats = client.get("/api/dashboard/stats", headers=adm_hdr).json()
+        assert adm_stats["total_grievances"] == 2
+
+        assert client.post("/api/admin/run-sla-scan", headers=adm_hdr).status_code == 200
+        audit_resp = client.get("/api/admin/audit-logs", headers=adm_hdr)
+        assert audit_resp.status_code == 200
+        assert len(audit_resp.json()) >= 2
+
+        mon_resp = client.get("/api/admin/ai-monitoring", headers=adm_hdr)
+        assert mon_resp.status_code == 200
+        mon = mon_resp.json()
+        assert "llm_today" in mon and "fallback_events" in mon and "langfuse_project_url" in mon
+    finally:
+        app.dependency_overrides.clear()
+
 
 
 

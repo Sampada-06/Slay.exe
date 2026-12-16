@@ -22,8 +22,9 @@ from backend.app.agents.action import (
 from backend.app.agents.graph import run_grievance_pipeline
 from backend.app.agents.intake import run_intake_turn
 from backend.app.api.auth import get_current_user
+from backend.app.core.config import get_settings
 from backend.app.db.session import SessionLocal, get_db
-from backend.app.llm.manager import LLMError, LLMManager
+from backend.app.llm.manager import LLMError, LLMManager, get_global_llm_monitoring_stats
 from backend.app.models.models import (
     AuditLog,
     Department,
@@ -42,7 +43,13 @@ from backend.app.services.escalation_scheduler import (
     scan_and_escalate_sla_risks,
 )
 from backend.app.services.events import event_bus, format_sse
-from backend.app.services.observability import build_trace_url, get_langfuse_client, redact_pii
+from backend.app.services.observability import (
+    build_project_url,
+    build_trace_url,
+    get_langfuse_client,
+    is_langfuse_configured,
+    redact_pii,
+)
 
 router = APIRouter(prefix="/api", tags=["grievances"])
 logger = logging.getLogger("complain_solver.api.grievances")
@@ -110,6 +117,11 @@ def _serialize_grievance(g: Grievance, db: Session) -> dict[str, Any]:
         inc = db.get(Incident, g.incident_id)
         if inc is not None:
             incident_code = inc.incident_code
+    department_name = None
+    if g.department_id is not None:
+        dept = db.get(Department, g.department_id)
+        if dept is not None:
+            department_name = dept.department_name
     awaiting_human_review, review_status_label = _compute_review_status_label(g)
     return {
         "id": g.id,
@@ -119,6 +131,7 @@ def _serialize_grievance(g: Grievance, db: Session) -> dict[str, Any]:
         "language": g.language,
         "category_id": g.category_id,
         "department_id": g.department_id,
+        "department_name": department_name,
         "broad_location_taluka": g.broad_location_taluka,
         "broad_location_locality": g.broad_location_locality,
         "status": g.status,
@@ -320,10 +333,17 @@ def list_grievances(
     stmt = select(Grievance).order_by(Grievance.created_at.desc())
     if current_user.role == "citizen" or mine:
         stmt = stmt.where(Grievance.citizen_id == current_user.id)
+    elif current_user.role == "officer":
+        # Officers are strictly scoped to their own department on the backend.
+        if current_user.department_id:
+            stmt = stmt.where(Grievance.department_id == current_user.department_id)
+        else:
+            return []
+    elif department_id:
+        stmt = stmt.where(Grievance.department_id == department_id)
+
     if status_filter:
         stmt = stmt.where(Grievance.status == status_filter)
-    if department_id:
-        stmt = stmt.where(Grievance.department_id == department_id)
     if sensitive is not None:
         stmt = stmt.where(Grievance.sensitive.is_(sensitive))
 
@@ -386,6 +406,11 @@ def get_grievance_detail(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Grievance not found")
     if current_user.role == "citizen" and g.citizen_id != current_user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+    if current_user.role == "officer" and g.department_id != current_user.department_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: grievance is assigned to another department",
+        )
 
     history = (
         db.execute(
@@ -469,6 +494,11 @@ def confirm_resolution(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Grievance not found")
     if current_user.role == "citizen" and g.citizen_id != current_user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+    if current_user.role == "officer" and g.department_id != current_user.department_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: grievance is assigned to another department",
+        )
 
     actor = f"user:{current_user.id}"
     try:
@@ -508,6 +538,11 @@ def dispute_resolution(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Grievance not found")
     if current_user.role == "citizen" and g.citizen_id != current_user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+    if current_user.role == "officer" and g.department_id != current_user.department_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: grievance is assigned to another department",
+        )
 
     actor = f"user:{current_user.id}"
     try:
@@ -557,6 +592,11 @@ def officer_update_status(
     g = db.execute(select(Grievance).where(Grievance.grievance_code == grievance_code)).scalar_one_or_none()
     if g is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Grievance not found")
+    if current_user.role == "officer" and g.department_id != current_user.department_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: grievance is assigned to another department",
+        )
 
     actor = f"user:{current_user.id}"
     try:
@@ -588,31 +628,60 @@ def dashboard_stats(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """100% real database aggregations (no fake stats)."""
+    """100% real database aggregations (scoped to department for officers; all departments for admins)."""
     if current_user.role not in {"officer", "admin"}:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Officer or Admin role required")
 
-    total = int(db.execute(select(func.count()).select_from(Grievance)).scalar_one())
-    by_status = {
-        row[0]: int(row[1])
-        for row in db.execute(select(Grievance.status, func.count()).group_by(Grievance.status)).all()
-    }
-    sensitive_count = int(
-        db.execute(select(func.count()).select_from(Grievance).where(Grievance.sensitive.is_(True))).scalar_one()
+    dept_scope = current_user.department_id if current_user.role == "officer" else None
+
+    total_stmt = select(func.count()).select_from(Grievance)
+    by_status_stmt = select(Grievance.status, func.count()).group_by(Grievance.status)
+    sensitive_stmt = select(func.count()).select_from(Grievance).where(Grievance.sensitive.is_(True))
+    esc_stmt = (
+        select(func.count())
+        .select_from(Escalation)
+        .join(Grievance, Escalation.grievance_id == Grievance.id)
+        .where(Escalation.status == "OPEN")
     )
-    open_escalations = int(
-        db.execute(select(func.count()).select_from(Escalation).where(Escalation.status == "OPEN")).scalar_one()
+    open_load_stmt = (
+        select(Grievance.department_id, func.count())
+        .where(Grievance.status.notin_(["RESOLVED", "CLOSED"]), Grievance.department_id.is_not(None))
+        .group_by(Grievance.department_id)
+        .order_by(func.count().desc())
     )
-    total_incidents = int(db.execute(select(func.count()).select_from(Incident)).scalar_one())
-    dept_open_load = [
-        {"department_id": row[0], "open_count": int(row[1])}
-        for row in db.execute(
-            select(Grievance.department_id, func.count())
-            .where(Grievance.status.notin_(["RESOLVED", "CLOSED"]), Grievance.department_id.is_not(None))
-            .group_by(Grievance.department_id)
-            .order_by(func.count().desc())
-        ).all()
-    ]
+
+    if current_user.role == "officer":
+        if not dept_scope:
+            return {
+                "total_grievances": 0,
+                "by_status": {},
+                "sensitive_grievances": 0,
+                "open_escalations": 0,
+                "duplicate_incidents": 0,
+                "department_open_load": [],
+                "department_bottlenecks": [],
+            }
+        total_stmt = total_stmt.where(Grievance.department_id == dept_scope)
+        by_status_stmt = by_status_stmt.where(Grievance.department_id == dept_scope)
+        sensitive_stmt = sensitive_stmt.where(Grievance.department_id == dept_scope)
+        esc_stmt = esc_stmt.where(Grievance.department_id == dept_scope)
+        open_load_stmt = open_load_stmt.where(Grievance.department_id == dept_scope)
+        total_incidents = int(
+            db.execute(
+                select(func.count(func.distinct(IncidentGrievance.incident_id)))
+                .join(Grievance, IncidentGrievance.grievance_id == Grievance.id)
+                .where(Grievance.department_id == dept_scope)
+            ).scalar_one()
+        )
+    else:
+        total_incidents = int(db.execute(select(func.count()).select_from(Incident)).scalar_one())
+
+    total = int(db.execute(total_stmt).scalar_one())
+    by_status = {row[0]: int(row[1]) for row in db.execute(by_status_stmt).all()}
+    sensitive_count = int(db.execute(sensitive_stmt).scalar_one())
+    open_escalations = int(db.execute(esc_stmt).scalar_one())
+    dept_open_load = [{"department_id": row[0], "open_count": int(row[1])} for row in db.execute(open_load_stmt).all()]
+
     return {
         "total_grievances": total,
         "by_status": by_status,
@@ -620,7 +689,7 @@ def dashboard_stats(
         "open_escalations": open_escalations,
         "duplicate_incidents": total_incidents,
         "department_open_load": dept_open_load,
-        "department_bottlenecks": compute_department_bottlenecks(db, limit=5),
+        "department_bottlenecks": compute_department_bottlenecks(db, limit=5) if current_user.role == "admin" else [],
     }
 
 
@@ -629,22 +698,27 @@ def list_incidents(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> list[dict[str, Any]]:
-    """Officer/Admin view of duplicate incident groups with every linked grievance's own ID and status."""
+    """Officer/Admin view of duplicate incident groups (department-scoped for officers)."""
     if current_user.role not in {"officer", "admin"}:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Officer or Admin role required")
+
+    if current_user.role == "officer" and not current_user.department_id:
+        return []
 
     incidents = db.execute(select(Incident).order_by(Incident.created_at.desc()).limit(50)).scalars().all()
     results: list[dict[str, Any]] = []
     for inc in incidents:
-        links = (
-            db.execute(
-                select(IncidentGrievance, Grievance)
-                .join(Grievance, IncidentGrievance.grievance_id == Grievance.id)
-                .where(IncidentGrievance.incident_id == inc.id)
-                .order_by(Grievance.created_at.asc())
-            )
-            .all()
+        link_stmt = (
+            select(IncidentGrievance, Grievance)
+            .join(Grievance, IncidentGrievance.grievance_id == Grievance.id)
+            .where(IncidentGrievance.incident_id == inc.id)
+            .order_by(Grievance.created_at.asc())
         )
+        if current_user.role == "officer":
+            link_stmt = link_stmt.where(Grievance.department_id == current_user.department_id)
+        links = db.execute(link_stmt).all()
+        if current_user.role == "officer" and not links:
+            continue
         grievance_rows = []
         for link, g in links:
             awaiting, label = _compute_review_status_label(g)
@@ -691,6 +765,11 @@ def retry_grievance_ai(
     g = db.execute(select(Grievance).where(Grievance.grievance_code == grievance_code)).scalar_one_or_none()
     if g is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Grievance not found")
+    if current_user.role == "officer" and g.department_id != current_user.department_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: grievance is assigned to another department",
+        )
 
     pipeline_result = run_grievance_pipeline(
         db,
@@ -708,9 +787,9 @@ def trigger_sla_scan(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Officer/Admin endpoint to trigger pre-breach SLA escalation scan on demand."""
-    if current_user.role not in {"officer", "admin"}:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Officer or Admin role required")
+    """Admin-only endpoint to trigger pre-breach SLA escalation scan on demand."""
+    if current_user.role != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin role required")
 
     escalated = scan_and_escalate_sla_risks(
         db,
@@ -718,3 +797,81 @@ def trigger_sla_scan(
         send_webhook_http=False,
     )
     return {"escalated_count": len(escalated), "escalated": escalated}
+
+
+@router.get("/admin/audit-logs")
+def list_admin_audit_logs(
+    actor_type: str = Query(default="all", pattern="^(all|ai|human)$"),
+    limit: int = Query(default=100, ge=1, le=200),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    """Admin-only global audit log viewer across all grievances."""
+    if current_user.role != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin role required")
+
+    stmt = (
+        select(AuditLog, Grievance.grievance_code, Grievance.department_id)
+        .outerjoin(Grievance, AuditLog.grievance_id == Grievance.id)
+        .order_by(AuditLog.timestamp.desc())
+    )
+    if actor_type == "ai":
+        stmt = stmt.where(AuditLog.actor == "AI_SYSTEM")
+    elif actor_type == "human":
+        stmt = stmt.where(AuditLog.actor != "AI_SYSTEM")
+
+    rows = db.execute(stmt.limit(limit)).all()
+    return [
+        {
+            "id": a.id,
+            "grievance_code": g_code,
+            "department_id": dept_id,
+            "actor": a.actor,
+            "action": a.action,
+            "model": a.model,
+            "confidence": a.confidence,
+            "timestamp": a.timestamp.isoformat(),
+            "reasoning": a.reasoning,
+        }
+        for a, g_code, dept_id in rows
+    ]
+
+
+@router.get("/admin/ai-monitoring")
+def get_admin_ai_monitoring(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Admin-only AI Monitoring panel data: Langfuse project link, today's LLM counters, and fallback events."""
+    if current_user.role != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin role required")
+
+    settings = get_settings()
+    monitoring = get_global_llm_monitoring_stats()
+    start_of_day = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    ai_actions_today = int(
+        db.execute(
+            select(func.count())
+            .select_from(AuditLog)
+            .where(AuditLog.actor == "AI_SYSTEM", AuditLog.timestamp >= start_of_day)
+        ).scalar_one()
+    )
+    pending_ai_count = int(
+        db.execute(
+            select(func.count()).select_from(Grievance).where(Grievance.ai_status.in_(["PENDING", "FAILED"]))
+        ).scalar_one()
+    )
+    return {
+        "langfuse_configured": is_langfuse_configured(settings),
+        "langfuse_project_url": build_project_url(settings),
+        "date": monitoring["date"],
+        "llm_today": monitoring["usage"],
+        "fallback_events": monitoring["fallback_events"],
+        "providers": {
+            "primary": settings.llm_primary,
+            "secondary": settings.llm_secondary,
+            "tertiary": settings.llm_tertiary,
+        },
+        "ai_actions_today": ai_actions_today,
+        "pending_ai_grievances": pending_ai_count,
+    }

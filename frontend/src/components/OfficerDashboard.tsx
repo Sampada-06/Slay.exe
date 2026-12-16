@@ -4,8 +4,11 @@ import {
   Activity,
   AlertOctagon,
   Bot,
+  Building2,
   Clock,
+  Cpu,
   ExternalLink,
+  FileSearch,
   GitBranch,
   Inbox,
   Layers,
@@ -18,16 +21,22 @@ import {
 } from "lucide-react";
 import {
   api,
+  type AdminAiMonitoring,
+  type AdminAuditLogItem,
   type DashboardStats,
+  type DepartmentItem,
   type GrievanceDetailResponse,
   type GrievanceItem,
   type IncidentGroup,
+  type UserSummary,
 } from "@/lib/api";
 import { t, type UiLang } from "@/lib/i18n";
 import { Badge, statusBadgeVariant } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { CardSkeleton, ToastBanner, type ToastMessage } from "@/components/ui/toast";
+
+export type DashboardNavTab = "OVERVIEW" | "QUEUE" | "INCIDENTS" | "AUDIT" | "AI_MONITORING";
 
 const TRANSITION_OPTIONS: Record<string, string[]> = {
   SUBMITTED: ["VALIDATION_PENDING", "ASSIGNED", "ESCALATED"],
@@ -42,6 +51,9 @@ const TRANSITION_OPTIONS: Record<string, string[]> = {
 
 interface OfficerDashboardProps {
   lang: UiLang;
+  user: UserSummary;
+  activeNav: DashboardNavTab;
+  onNavigate: (tab: DashboardNavTab) => void;
 }
 
 function riskBadgeVariant(score: number | null) {
@@ -51,12 +63,33 @@ function riskBadgeVariant(score: number | null) {
   return "success" as const;
 }
 
-export function OfficerDashboard({ lang }: OfficerDashboardProps) {
+function formatShortTime(iso: string | null): string {
+  if (!iso) return "—";
+  try {
+    return new Date(iso).toLocaleString(undefined, {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return iso;
+  }
+}
+
+export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerDashboardProps) {
+  const isAdmin = user.role === "admin";
+
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [items, setItems] = useState<GrievanceItem[]>([]);
   const [incidents, setIncidents] = useState<IncidentGroup[]>([]);
-  const [subView, setSubView] = useState<"QUEUE" | "INCIDENTS">("QUEUE");
+  const [departments, setDepartments] = useState<DepartmentItem[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AdminAuditLogItem[]>([]);
+  const [auditFilter, setAuditFilter] = useState<"all" | "ai" | "human">("all");
+  const [aiMonitoring, setAiMonitoring] = useState<AdminAiMonitoring | null>(null);
+
   const [filter, setFilter] = useState<"ALL" | "SENSITIVE" | "ESCALATED" | "REOPENED">("ALL");
+  const [deptFilter, setDeptFilter] = useState<string>("");
   const [selectedCode, setSelectedCode] = useState<string | null>(null);
   const [detail, setDetail] = useState<GrievanceDetailResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -68,20 +101,16 @@ export function OfficerDashboard({ lang }: OfficerDashboardProps) {
   const [resolutionText, setResolutionText] = useState("");
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
 
-  async function loadDashboard() {
+  async function loadCore() {
     setLoading(true);
     try {
       const [s, list, incs] = await Promise.all([
         api.dashboardStats(),
-        api.listGrievances(
-          filter === "SENSITIVE"
-            ? { sensitive: true }
-            : filter === "ESCALATED"
-            ? { status: "ESCALATED" }
-            : filter === "REOPENED"
-            ? { status: "REOPENED" }
-            : undefined
-        ),
+        api.listGrievances({
+          sensitive: filter === "SENSITIVE" ? true : undefined,
+          status: filter === "ESCALATED" ? "ESCALATED" : filter === "REOPENED" ? "REOPENED" : undefined,
+          department_id: isAdmin && deptFilter ? deptFilter : undefined,
+        }),
         api.listIncidents(),
       ]);
       setStats(s);
@@ -89,9 +118,25 @@ export function OfficerDashboard({ lang }: OfficerDashboardProps) {
       setIncidents(incs);
     } catch (err) {
       console.error("Dashboard load error:", err);
-      setToast({ kind: "error", text: "Could not load officer dashboard. Please refresh." });
+      setToast({ kind: "error", text: "Could not load dashboard data. Please refresh." });
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function loadAdminExtras() {
+    if (!isAdmin) return;
+    try {
+      if (activeNav === "AUDIT") {
+        const logs = await api.adminAuditLogs(auditFilter);
+        setAuditLogs(logs);
+      } else if (activeNav === "AI_MONITORING") {
+        const mon = await api.adminAiMonitoring();
+        setAiMonitoring(mon);
+      }
+    } catch (err) {
+      console.error("Admin panel load error:", err);
+      setToast({ kind: "error", text: "Could not load supervisor panel." });
     }
   }
 
@@ -110,10 +155,21 @@ export function OfficerDashboard({ lang }: OfficerDashboardProps) {
   }
 
   useEffect(() => {
-    loadDashboard();
-  }, [filter]);
+    if (isAdmin) {
+      api.listDepartments().then(setDepartments).catch(() => {});
+    }
+  }, [isAdmin]);
+
+  useEffect(() => {
+    loadCore();
+  }, [filter, deptFilter, user.id]);
+
+  useEffect(() => {
+    loadAdminExtras();
+  }, [activeNav, auditFilter, isAdmin]);
 
   async function handleRunSlaScan() {
+    if (!isAdmin) return;
     setScanMsg(null);
     try {
       const res = await api.runSlaScan(24.0);
@@ -123,7 +179,7 @@ export function OfficerDashboard({ lang }: OfficerDashboardProps) {
           : "Pre-breach SLA scan complete: no new cases near deadline.";
       setScanMsg(msg);
       setToast({ kind: "success", text: msg });
-      await loadDashboard();
+      await loadCore();
     } catch (err) {
       console.error("SLA scan error:", err);
       setToast({ kind: "error", text: "SLA scan could not complete." });
@@ -134,10 +190,10 @@ export function OfficerDashboard({ lang }: OfficerDashboardProps) {
     setUpdateMsg(null);
     try {
       const res = await api.retryGrievanceAi(code);
-      const msg = `Retried AI for ${code}: ai_status=${res.grievance.ai_status}, status=${res.grievance.status}`;
+      const msg = `Retried AI for ${code}: ${res.grievance.status}`;
       setUpdateMsg(msg);
       setToast({ kind: "success", text: msg });
-      await Promise.all([loadDashboard(), loadDetail(code)]);
+      await Promise.all([loadCore(), loadDetail(code)]);
     } catch (err) {
       console.error("Retry AI error:", err);
       setToast({ kind: "error", text: "AI retry failed. Please try again." });
@@ -152,10 +208,10 @@ export function OfficerDashboard({ lang }: OfficerDashboardProps) {
       await api.updateStatus(selectedCode, nextStatus, reason.trim(), resolutionText.trim() || undefined);
       setReason("");
       setResolutionText("");
-      const msg = `Updated ${selectedCode} -> ${nextStatus}`;
+      const msg = `Updated ${selectedCode} → ${nextStatus}`;
       setUpdateMsg(msg);
       setToast({ kind: "success", text: msg });
-      await Promise.all([loadDashboard(), loadDetail(selectedCode)]);
+      await Promise.all([loadCore(), loadDetail(selectedCode)]);
     } catch (err) {
       console.error("Status update error:", err);
       setUpdateMsg("Status transition could not be applied.");
@@ -163,184 +219,129 @@ export function OfficerDashboard({ lang }: OfficerDashboardProps) {
     }
   }
 
-  return (
-    <div className="min-w-0 space-y-5">
-      {/* 1. Summary Metric Cards */}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Card className="border-slate-200/90">
-          <CardContent className="flex items-center justify-between p-5">
-            <div>
-              <p className="text-xs font-medium text-slate-600">{t(lang, "totalGrievances")}</p>
-              <p className="mt-1 text-3xl font-bold tracking-tight text-slate-900">
-                {stats?.total_grievances ?? "—"}
-              </p>
-            </div>
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-800">
-              <Activity className="h-5 w-5" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-slate-200/90">
-          <CardContent className="flex items-center justify-between p-5">
-            <div>
-              <p className="text-xs font-medium text-slate-600">{t(lang, "sensitiveCount")}</p>
-              <p className="mt-1 text-3xl font-bold tracking-tight text-red-700">
-                {stats?.sensitive_grievances ?? "—"}
-              </p>
-            </div>
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-red-50 text-red-600">
-              <ShieldAlert className="h-5 w-5" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-slate-200/90">
-          <CardContent className="flex items-center justify-between p-5">
-            <div>
-              <p className="text-xs font-medium text-slate-600">{t(lang, "openEscalations")}</p>
-              <p className="mt-1 text-3xl font-bold tracking-tight text-amber-700">
-                {stats?.open_escalations ?? "—"}
-              </p>
-            </div>
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-amber-50 text-amber-700">
-              <AlertOctagon className="h-5 w-5" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-slate-200/90">
-          <CardContent className="flex items-center justify-between p-5">
-            <div>
-              <p className="text-xs font-medium text-slate-600">{t(lang, "duplicateGroups")}</p>
-              <p className="mt-1 text-3xl font-bold tracking-tight text-teal-800">
-                {stats?.duplicate_incidents ?? "—"}
-              </p>
-            </div>
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-teal-50 text-teal-700">
-              <Layers className="h-5 w-5" />
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* 2. Pre-Breach Escalation Alert Strip */}
-      {stats && stats.open_escalations > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-gradient-to-r from-amber-50 to-orange-50 px-4 py-3 text-xs text-amber-950 shadow-sm">
-          <div className="flex items-center gap-2.5">
-            <AlertOctagon className="h-4 w-4 shrink-0 text-amber-700" />
-            <span className="font-semibold">
-              Pre-breach alert: {stats.open_escalations} open SLA escalation(s) require supervisor attention before deadline breach.
-            </span>
+  // Metric cards shared by Officer (dept-scoped) and Admin Overview (all depts)
+  const metricCards = (
+    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <Card className="border-slate-200/70 shadow-sm">
+        <CardContent className="flex items-center justify-between p-5">
+          <div>
+            <p className="text-xs font-medium text-slate-500">
+              {isAdmin ? t(lang, "totalGrievances") : "Department Cases"}
+            </p>
+            <p className="mt-1 text-3xl font-bold tracking-tight text-slate-900">
+              {stats?.total_grievances ?? "—"}
+            </p>
           </div>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              setSubView("QUEUE");
-              setFilter("ESCALATED");
-            }}
-            className="h-8 rounded-lg border-amber-400 bg-white text-xs font-semibold text-amber-900 hover:bg-amber-100"
-          >
-            View Escalated
-          </Button>
-        </div>
-      )}
-
-      {/* 3. Department Bottleneck Insights */}
-      <Card>
-        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 pb-3">
-          <CardTitle className="flex items-center gap-2 text-base">
-            <TrendingUp className="h-4 w-4 text-teal-700" />
-            {t(lang, "bottlenecksTitle")}
-          </CardTitle>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={handleRunSlaScan}
-            className="h-8 rounded-lg border-indigo-200 text-xs font-semibold text-indigo-800 hover:bg-indigo-50"
-          >
-            <Clock className="h-3.5 w-3.5" />
-            {t(lang, "runSlaScan")}
-          </Button>
-        </CardHeader>
-        <CardContent className="space-y-2.5 text-xs">
-          {scanMsg && (
-            <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 font-medium text-amber-900">
-              {scanMsg}
-            </div>
-          )}
-          {!stats || stats.department_bottlenecks.length === 0 ? (
-            <p className="text-slate-500">No department bottlenecks detected yet.</p>
-          ) : (
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {stats.department_bottlenecks.map((b) => (
-                <div
-                  key={b.department_id}
-                  className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-3"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-900">{b.department_name}</span>
-                    <Badge variant={b.open_count > 0 ? "warning" : "neutral"}>
-                      {b.open_count} open
-                    </Badge>
-                  </div>
-                  <p className="mt-1 text-[11px] text-slate-600">{b.insight}</p>
-                </div>
-              ))}
-            </div>
-          )}
+          <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-800">
+            <Activity className="h-5 w-5" />
+          </div>
         </CardContent>
       </Card>
 
-      {/* 4. View Switcher + Filters */}
+      <Card className="border-slate-200/70 shadow-sm">
+        <CardContent className="flex items-center justify-between p-5">
+          <div>
+            <p className="text-xs font-medium text-slate-500">{t(lang, "sensitiveCount")}</p>
+            <p className="mt-1 text-3xl font-bold tracking-tight text-red-700">
+              {stats?.sensitive_grievances ?? "—"}
+            </p>
+          </div>
+          <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-red-50 text-red-600">
+            <ShieldAlert className="h-5 w-5" />
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card className="border-slate-200/70 shadow-sm">
+        <CardContent className="flex items-center justify-between p-5">
+          <div>
+            <p className="text-xs font-medium text-slate-500">{t(lang, "openEscalations")}</p>
+            <p className="mt-1 text-3xl font-bold tracking-tight text-amber-700">
+              {stats?.open_escalations ?? "—"}
+            </p>
+          </div>
+          <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-amber-50 text-amber-700">
+            <AlertOctagon className="h-5 w-5" />
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card className="border-slate-200/70 shadow-sm">
+        <CardContent className="flex items-center justify-between p-5">
+          <div>
+            <p className="text-xs font-medium text-slate-500">{t(lang, "duplicateGroups")}</p>
+            <p className="mt-1 text-3xl font-bold tracking-tight text-teal-800">
+              {stats?.duplicate_incidents ?? "—"}
+            </p>
+          </div>
+          <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-teal-50 text-teal-700">
+            <Layers className="h-5 w-5" />
+          </div>
+        </CardContent>
+      </Card>
+    </div>
+  );
+
+  const escalationStrip = stats && stats.open_escalations > 0 && (
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs text-amber-950">
+      <div className="flex items-center gap-2.5">
+        <AlertOctagon className="h-4 w-4 shrink-0 text-amber-700" />
+        <span className="font-semibold">
+          {stats.open_escalations} open SLA escalation(s) need attention before deadline breach.
+        </span>
+      </div>
+      <Button
+        size="sm"
+        variant="outline"
+        onClick={() => {
+          onNavigate("QUEUE");
+          setFilter("ESCALATED");
+        }}
+        className="h-8 rounded-lg border-amber-300 bg-white text-xs font-semibold text-amber-900 hover:bg-amber-100"
+      >
+        View Escalated
+      </Button>
+    </div>
+  );
+
+  const queueTable = (
+    <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
-            <button
-              type="button"
-              onClick={() => setSubView("QUEUE")}
-              className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
-                subView === "QUEUE" ? "bg-indigo-800 text-white" : "text-slate-600 hover:text-indigo-800"
+          {(["ALL", "SENSITIVE", "ESCALATED", "REOPENED"] as const).map((f) => (
+            <Button
+              key={f}
+              size="sm"
+              variant={filter === f ? "default" : "outline"}
+              onClick={() => setFilter(f)}
+              className={`h-8 rounded-lg text-xs font-semibold ${
+                filter === f ? "bg-indigo-800 text-white hover:bg-indigo-900" : ""
               }`}
             >
-              {t(lang, "queueTab")} ({items.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setSubView("INCIDENTS")}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
-                subView === "INCIDENTS" ? "bg-indigo-800 text-white" : "text-slate-600 hover:text-indigo-800"
-              }`}
+              {f}
+            </Button>
+          ))}
+          {isAdmin && departments.length > 0 && (
+            <select
+              aria-label="Filter by department"
+              value={deptFilter}
+              onChange={(e) => setDeptFilter(e.target.value)}
+              className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-700 focus:border-indigo-600 focus:outline-none"
             >
-              <Layers className="h-3.5 w-3.5" />
-              {t(lang, "incidentsTab")} ({incidents.length})
-            </button>
-          </div>
-
-          {subView === "QUEUE" && (
-            <div className="flex flex-wrap gap-1.5">
-              {(["ALL", "SENSITIVE", "ESCALATED", "REOPENED"] as const).map((f) => (
-                <Button
-                  key={f}
-                  size="sm"
-                  variant={filter === f ? "default" : "outline"}
-                  onClick={() => setFilter(f)}
-                  className={`h-8 rounded-lg text-xs font-semibold ${
-                    filter === f ? "bg-teal-700 text-white hover:bg-teal-800" : ""
-                  }`}
-                >
-                  {f}
-                </Button>
+              <option value="">All departments</option>
+              {departments.map((d) => (
+                <option key={d.department_id} value={d.department_id}>
+                  {d.department_name} ({d.department_id})
+                </option>
               ))}
-            </div>
+            </select>
           )}
         </div>
 
         <Button
           size="sm"
           variant="outline"
-          onClick={loadDashboard}
+          onClick={loadCore}
           disabled={loading}
           className="h-8 rounded-lg text-xs"
         >
@@ -349,153 +350,467 @@ export function OfficerDashboard({ lang }: OfficerDashboardProps) {
         </Button>
       </div>
 
-      {/* 5. Main Content: Incident Groups OR Sticky-Header Triage Table */}
-      {subView === "INCIDENTS" ? (
-        <div className="space-y-3">
-          {incidents.length === 0 ? (
-            <Card>
-              <CardContent className="flex flex-col items-center justify-center p-10 text-center">
-                <Layers className="mb-2 h-8 w-8 text-slate-400" />
-                <p className="text-sm font-medium text-slate-600">No duplicate incident groups recorded yet.</p>
-              </CardContent>
-            </Card>
-          ) : (
-            incidents.map((inc) => (
-              <Card key={inc.incident_code}>
-                <CardHeader className="pb-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <CardTitle className="font-mono text-base">
-                      {inc.incident_code} · {inc.broad_location_taluka || "District"}
-                    </CardTitle>
-                    <Badge variant="default">{inc.grievance_count} linked grievances</Badge>
-                  </div>
-                  <p className="text-xs text-slate-600">{inc.title}</p>
-                </CardHeader>
-                <CardContent className="space-y-2 text-xs">
-                  {inc.grievances.map((g) => (
-                    <div
-                      key={g.grievance_code}
-                      onClick={() => loadDetail(g.grievance_code)}
-                      className="flex cursor-pointer flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/50 p-3 transition-colors hover:border-indigo-300 hover:bg-indigo-50/30"
-                    >
-                      <div className="min-w-0 space-y-0.5">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono font-semibold text-slate-900">{g.grievance_code}</span>
-                          {g.similarity_score !== null && (
-                            <Badge variant="secondary">sim {Math.round(g.similarity_score * 100)}%</Badge>
-                          )}
-                        </div>
-                        <p className="break-words text-slate-700">{g.complaint_text}</p>
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
+      <Card className="overflow-hidden border-slate-200/70 shadow-sm">
+        {loading && items.length === 0 ? (
+          <CardContent className="p-5">
+            <CardSkeleton rows={4} />
+          </CardContent>
+        ) : items.length === 0 ? (
+          <CardContent className="flex flex-col items-center justify-center p-10 text-center">
+            <Inbox className="mb-2 h-8 w-8 text-slate-400" />
+            <p className="text-sm font-medium text-slate-600">
+              {isAdmin
+                ? "No grievances match this filter."
+                : "No grievances assigned to your department match this filter."}
+            </p>
+          </CardContent>
+        ) : (
+          <div className="max-h-[560px] overflow-auto">
+            <table className="w-full min-w-[740px] border-collapse text-left text-xs">
+              <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50/95 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                <tr>
+                  <th className="px-4 py-3">Grievance</th>
+                  <th className="px-4 py-3">Summary (Estimate)</th>
+                  {isAdmin && <th className="px-4 py-3">Department</th>}
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3">Confidence</th>
+                  <th className="px-4 py-3">SLA Risk</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 bg-white">
+                {items.map((g) => (
+                  <tr
+                    key={g.grievance_code}
+                    onClick={() => loadDetail(g.grievance_code)}
+                    className={`cursor-pointer transition-colors hover:bg-indigo-50/40 ${
+                      selectedCode === g.grievance_code ? "bg-indigo-50/70" : ""
+                    }`}
+                  >
+                    <td className="px-4 py-3.5 align-top">
+                      <p className="font-mono font-semibold text-slate-900">{g.grievance_code}</p>
+                      <p className="mt-0.5 text-[11px] text-slate-500">
+                        {g.broad_location_taluka || "Unknown taluka"} · {g.priority}
+                      </p>
+                      {g.incident_code && (
+                        <Badge variant="default" className="mt-1 font-mono text-[10px]">
+                          {g.incident_code}
+                        </Badge>
+                      )}
+                    </td>
+                    <td className="max-w-[290px] px-4 py-3.5 align-top">
+                      <p className="line-clamp-2 break-words text-slate-800">
+                        {g.ai_summary || g.complaint_text}
+                      </p>
+                    </td>
+                    {isAdmin && (
+                      <td className="px-4 py-3.5 align-top text-slate-600">
+                        {g.department_name || g.department_id || "Human Triage"}
+                      </td>
+                    )}
+                    <td className="px-4 py-3.5 align-top">
+                      <div className="flex flex-col items-start gap-1">
                         <Badge variant={statusBadgeVariant(g.status)}>{g.status}</Badge>
-                        <Badge variant={g.awaiting_human_review ? "destructive" : "neutral"}>
-                          {g.review_status_label}
+                        {g.sensitive && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-red-700">
+                            <ShieldAlert className="h-3 w-3" />
+                            Human review
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3.5 align-top">
+                      <Badge variant="neutral">
+                        {g.confidence !== null ? `${Math.round(g.confidence * 100)}%` : "—"}
+                      </Badge>
+                    </td>
+                    <td className="px-4 py-3.5 align-top">
+                      <Badge variant={riskBadgeVariant(g.breach_risk_score)}>
+                        {g.breach_risk_score !== null ? `${Math.round(g.breach_risk_score * 100)}%` : "—"}
+                      </Badge>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+
+  const incidentCards = (
+    <div className="space-y-3">
+      {incidents.length === 0 ? (
+        <Card className="border-slate-200/70">
+          <CardContent className="flex flex-col items-center justify-center p-10 text-center">
+            <Layers className="mb-2 h-8 w-8 text-slate-400" />
+            <p className="text-sm font-medium text-slate-600">No related incident groups recorded yet.</p>
+          </CardContent>
+        </Card>
+      ) : (
+        incidents.map((inc) => (
+          <Card key={inc.incident_code} className="border-slate-200/70 shadow-sm">
+            <CardHeader className="pb-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <CardTitle className="font-mono text-sm">
+                  {inc.incident_code} · {inc.broad_location_taluka || "District"}
+                </CardTitle>
+                <Badge variant="default">{inc.grievance_count} linked</Badge>
+              </div>
+              <p className="text-xs text-slate-500">{inc.title}</p>
+            </CardHeader>
+            <CardContent className="space-y-2 text-xs">
+              {inc.grievances.map((g) => (
+                <div
+                  key={g.grievance_code}
+                  onClick={() => loadDetail(g.grievance_code)}
+                  className="flex cursor-pointer flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50/80 p-3 transition-colors hover:bg-indigo-50/50"
+                >
+                  <div className="min-w-0">
+                    <span className="font-mono font-semibold text-slate-900">{g.grievance_code}</span>
+                    <p className="mt-0.5 line-clamp-1 break-words text-slate-600">{g.complaint_text}</p>
+                  </div>
+                  <Badge variant={statusBadgeVariant(g.status)}>{g.status}</Badge>
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+        ))
+      )}
+    </div>
+  );
+
+  return (
+    <div className="min-w-0 space-y-6">
+      {/* Officer Role Scope Banner (no admin panels shown) */}
+      {!isAdmin && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-white px-5 py-3.5 shadow-sm ring-1 ring-slate-200/70">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-teal-50 text-teal-700">
+              <Building2 className="h-4 w-4" />
+            </div>
+            <div>
+              <h1 className="text-sm font-bold text-slate-900">
+                {user.department_name || user.department_id || "Assigned Department"}
+              </h1>
+              <p className="text-xs text-slate-500">
+                Department queue — update status, resolve, or escalate assigned cases.
+              </p>
+            </div>
+          </div>
+          <Badge variant="secondary" className="font-mono">
+            Dept {user.department_id || "—"}
+          </Badge>
+        </div>
+      )}
+
+      {/* VIEW 1: OFFICER (QUEUE or INCIDENTS) */}
+      {!isAdmin && (
+        <>
+          {metricCards}
+          {escalationStrip}
+          {activeNav === "INCIDENTS" ? incidentCards : queueTable}
+        </>
+      )}
+
+      {/* VIEW 2: ADMIN — OVERVIEW */}
+      {isAdmin && activeNav === "OVERVIEW" && (
+        <>
+          {metricCards}
+          {escalationStrip}
+
+          {/* Admin-only: Department Bottleneck Insights + Run Pre-Breach SLA Scan */}
+          <Card className="border-slate-200/70 shadow-sm">
+            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 pb-3">
+              <CardTitle className="flex items-center gap-2 text-base">
+                <TrendingUp className="h-4 w-4 text-teal-700" />
+                {t(lang, "bottlenecksTitle")}
+              </CardTitle>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={handleRunSlaScan}
+                className="h-8 rounded-lg border-indigo-200 text-xs font-semibold text-indigo-800 hover:bg-indigo-50"
+              >
+                <Clock className="h-3.5 w-3.5" />
+                {t(lang, "runSlaScan")}
+              </Button>
+            </CardHeader>
+            <CardContent className="space-y-3 text-xs">
+              {scanMsg && (
+                <div className="rounded-xl bg-amber-50 px-3.5 py-2.5 font-medium text-amber-900">
+                  {scanMsg}
+                </div>
+              )}
+              {!stats || stats.department_bottlenecks.length === 0 ? (
+                <p className="text-slate-500">No department bottlenecks detected yet.</p>
+              ) : (
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {stats.department_bottlenecks.map((b) => (
+                    <div key={b.department_id} className="rounded-xl bg-slate-50/80 p-3.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-900">{b.department_name}</span>
+                        <Badge variant={b.open_count > 0 ? "warning" : "neutral"}>
+                          {b.open_count} open
                         </Badge>
                       </div>
+                      <p className="mt-1.5 text-[11px] leading-relaxed text-slate-600">{b.insight}</p>
                     </div>
                   ))}
-                </CardContent>
-              </Card>
-            ))
-          )}
-        </div>
-      ) : (
-        <Card className="overflow-hidden">
-          {loading && items.length === 0 ? (
-            <CardContent className="p-5">
-              <CardSkeleton rows={4} />
+                </div>
+              )}
             </CardContent>
-          ) : items.length === 0 ? (
-            <CardContent className="flex flex-col items-center justify-center p-10 text-center">
-              <Inbox className="mb-2 h-8 w-8 text-slate-400" />
-              <p className="text-sm font-medium text-slate-600">No grievances match this filter.</p>
-            </CardContent>
-          ) : (
-            <div className="max-h-[560px] overflow-auto">
-              <table className="w-full min-w-[760px] border-collapse text-left text-xs">
-                <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-600">
-                  <tr>
-                    <th className="px-4 py-3">Grievance</th>
-                    <th className="px-4 py-3">AI Summary (Estimate)</th>
-                    <th className="px-4 py-3">Status &amp; Review</th>
-                    <th className="px-4 py-3">Confidence</th>
-                    <th className="px-4 py-3">SLA Risk</th>
-                    <th className="px-4 py-3">Sentiment</th>
-                    <th className="px-4 py-3">Group</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 bg-white">
-                  {items.map((g) => (
-                    <tr
-                      key={g.grievance_code}
-                      onClick={() => loadDetail(g.grievance_code)}
-                      className={`cursor-pointer transition-colors hover:bg-indigo-50/40 ${
-                        selectedCode === g.grievance_code ? "bg-indigo-50/70" : ""
-                      }`}
-                    >
-                      <td className="px-4 py-3 align-top">
-                        <div className="font-mono font-semibold text-slate-900">{g.grievance_code}</div>
-                        <div className="mt-0.5 text-[11px] text-slate-500">
-                          {g.broad_location_taluka || "No taluka"} · {g.priority}
-                        </div>
-                      </td>
-                      <td className="max-w-xs px-4 py-3 align-top">
-                        <p className="line-clamp-2 text-slate-800">{g.ai_summary || g.complaint_text}</p>
-                        {(g.ai_status === "PENDING" || g.ai_status === "FAILED") && (
-                          <div className="mt-1">
-                            <Badge variant="destructive">{t(lang, "aiPendingBadge")}</Badge>
-                          </div>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 align-top">
-                        <div className="flex flex-col items-start gap-1">
-                          <Badge variant={statusBadgeVariant(g.status)}>{g.status}</Badge>
-                          {g.sensitive ? (
-                            <Badge variant="destructive">
-                              <ShieldAlert className="h-3 w-3" />
-                              Awaiting human review
-                            </Badge>
-                          ) : (
-                            <span className="text-[11px] text-slate-600">{g.review_status_label}</span>
-                          )}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 align-top">
-                        <Badge variant="default">
-                          {g.confidence !== null ? `${Math.round(g.confidence * 100)}%` : "—"}
-                        </Badge>
-                      </td>
-                      <td className="px-4 py-3 align-top">
-                        <Badge variant={riskBadgeVariant(g.breach_risk_score)}>
-                          {g.breach_risk_score !== null ? `${Math.round(g.breach_risk_score * 100)}%` : "—"}
-                        </Badge>
-                      </td>
-                      <td className="px-4 py-3 align-top">
-                        <Badge variant="outline">{g.sentiment || "N/A"}</Badge>
-                      </td>
-                      <td className="px-4 py-3 align-top">
-                        {g.incident_code ? (
-                          <Badge variant="secondary" className="font-mono">
-                            {g.incident_code}
-                          </Badge>
-                        ) : (
-                          <span className="text-slate-400">—</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+          </Card>
+
+          {/* Incident Groups summary on Admin Overview */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-bold text-slate-800">{t(lang, "incidentsTab")}</h2>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => onNavigate("QUEUE")}
+                className="h-8 rounded-lg text-xs"
+              >
+                View All Grievances
+              </Button>
             </div>
-          )}
+            {incidentCards}
+          </div>
+        </>
+      )}
+
+      {/* VIEW 3: ADMIN — ALL GRIEVANCES */}
+      {isAdmin && (activeNav === "QUEUE" || activeNav === "INCIDENTS") && queueTable}
+
+      {/* VIEW 4: ADMIN — AUDIT LOG VIEWER */}
+      {isAdmin && activeNav === "AUDIT" && (
+        <Card className="border-slate-200/70 shadow-sm">
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 pb-3">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <FileSearch className="h-4 w-4 text-indigo-700" />
+              {t(lang, "auditLogTitle")}
+            </CardTitle>
+            <div className="flex items-center gap-1.5">
+              {(
+                [
+                  { key: "all", label: "All" },
+                  { key: "ai", label: "AI_SYSTEM" },
+                  { key: "human", label: "Officers / Citizens" },
+                ] as const
+              ).map((opt) => (
+                <Button
+                  key={opt.key}
+                  size="sm"
+                  variant={auditFilter === opt.key ? "default" : "outline"}
+                  onClick={() => setAuditFilter(opt.key)}
+                  className={`h-8 rounded-lg text-xs ${
+                    auditFilter === opt.key ? "bg-indigo-800 text-white" : ""
+                  }`}
+                >
+                  {opt.label}
+                </Button>
+              ))}
+              <Button size="sm" variant="outline" onClick={loadAdminExtras} className="h-8 rounded-lg text-xs">
+                <RefreshCw className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-2.5 text-xs">
+            {auditLogs.length === 0 ? (
+              <p className="py-8 text-center text-slate-500">No audit entries found.</p>
+            ) : (
+              auditLogs.map((a) => {
+                const isAi = a.actor === "AI_SYSTEM";
+                return (
+                  <div
+                    key={a.id}
+                    className={`rounded-xl p-3.5 ${
+                      isAi ? "bg-indigo-50/50" : "bg-teal-50/50"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`inline-flex items-center gap-1 font-semibold ${
+                            isAi ? "text-indigo-900" : "text-teal-900"
+                          }`}
+                        >
+                          {isAi ? <Bot className="h-3.5 w-3.5" /> : <UserCheck className="h-3.5 w-3.5" />}
+                          {a.actor}
+                        </span>
+                        <span className="font-medium text-slate-700">{a.action}</span>
+                        {a.grievance_code && (
+                          <button
+                            type="button"
+                            onClick={() => loadDetail(a.grievance_code!)}
+                            className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px] font-semibold text-indigo-700 shadow-sm hover:underline"
+                          >
+                            {a.grievance_code}
+                          </button>
+                        )}
+                      </div>
+                      <span className="text-[11px] text-slate-500">{formatShortTime(a.timestamp)}</span>
+                    </div>
+                    <p className="mt-1.5 break-words text-slate-700">{a.reasoning}</p>
+                    {(a.model || a.confidence !== null) && (
+                      <p className="mt-1 text-[11px] text-slate-500">
+                        {a.model ? `Model: ${a.model}` : ""}
+                        {a.confidence !== null ? ` · Confidence: ${Math.round(a.confidence * 100)}%` : ""}
+                      </p>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </CardContent>
         </Card>
       )}
 
-      {/* 6. Slide-Over Detail Drawer from the Right */}
+      {/* VIEW 5: ADMIN — AI MONITORING PANEL */}
+      {isAdmin && activeNav === "AI_MONITORING" && (
+        <div className="space-y-5">
+          {/* Langfuse Project Card */}
+          <Card className="border-indigo-200/70 bg-gradient-to-r from-indigo-50/70 to-teal-50/60 shadow-sm">
+            <CardContent className="flex flex-wrap items-center justify-between gap-4 p-5">
+              <div className="space-y-1">
+                <p className="text-sm font-bold text-indigo-950">Langfuse Observability</p>
+                <p className="text-xs text-slate-600">
+                  {aiMonitoring?.langfuse_configured
+                    ? "Connected to Langfuse Cloud with automatic PII redaction."
+                    : "Langfuse keys are not configured in .env."}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button size="sm" variant="outline" onClick={loadAdminExtras} className="h-9 rounded-lg text-xs">
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  {t(lang, "refresh")}
+                </Button>
+                {aiMonitoring?.langfuse_project_url && (
+                  <Button asChild size="sm" className="h-9 rounded-lg bg-indigo-800 text-xs font-semibold text-white hover:bg-indigo-900">
+                    <a href={aiMonitoring.langfuse_project_url} target="_blank" rel="noopener noreferrer">
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      Open Langfuse Project
+                    </a>
+                  </Button>
+                )}
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* Today's LLM Counters */}
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <Card className="border-slate-200/70 shadow-sm">
+              <CardContent className="p-5">
+                <p className="text-xs font-medium text-slate-500">LLM Calls Today</p>
+                <p className="mt-1 text-3xl font-bold text-slate-900">
+                  {aiMonitoring?.llm_today.calls ?? 0}
+                </p>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  {aiMonitoring?.llm_today.cache_hits ?? 0} cache hit(s)
+                </p>
+              </CardContent>
+            </Card>
+            <Card className="border-slate-200/70 shadow-sm">
+              <CardContent className="p-5">
+                <p className="text-xs font-medium text-slate-500">Tokens Today</p>
+                <p className="mt-1 text-3xl font-bold text-indigo-900">
+                  {(aiMonitoring?.llm_today.total_tokens ?? 0).toLocaleString()}
+                </p>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  In {(aiMonitoring?.llm_today.prompt_tokens ?? 0).toLocaleString()} · Out{" "}
+                  {(aiMonitoring?.llm_today.completion_tokens ?? 0).toLocaleString()}
+                </p>
+              </CardContent>
+            </Card>
+            <Card className="border-slate-200/70 shadow-sm">
+              <CardContent className="p-5">
+                <p className="text-xs font-medium text-slate-500">Provider Fallbacks</p>
+                <p className="mt-1 text-3xl font-bold text-amber-700">
+                  {aiMonitoring?.llm_today.fallbacks ?? 0}
+                </p>
+                <p className="mt-1 text-[11px] text-slate-500">Automatic failovers today</p>
+              </CardContent>
+            </Card>
+            <Card className="border-slate-200/70 shadow-sm">
+              <CardContent className="p-5">
+                <p className="text-xs font-medium text-slate-500">AI Actions Logged (DB)</p>
+                <p className="mt-1 text-3xl font-bold text-teal-800">
+                  {aiMonitoring?.ai_actions_today ?? 0}
+                </p>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  {aiMonitoring?.pending_ai_grievances ?? 0} pending/failed AI retry
+                </p>
+              </CardContent>
+            </Card>
+          </div>
+
+          {/* Configured Provider Chain */}
+          <Card className="border-slate-200/70 shadow-sm">
+            <CardHeader className="pb-2.5">
+              <CardTitle className="flex items-center gap-2 text-sm">
+                <Cpu className="h-4 w-4 text-indigo-700" />
+                Configured Provider Chain
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="grid gap-3 text-xs sm:grid-cols-3">
+              <div className="rounded-xl bg-slate-50 p-3">
+                <p className="text-[11px] font-medium text-slate-500">Primary</p>
+                <p className="mt-0.5 font-mono font-semibold text-slate-900">
+                  {aiMonitoring?.providers.primary || "—"}
+                </p>
+              </div>
+              <div className="rounded-xl bg-slate-50 p-3">
+                <p className="text-[11px] font-medium text-slate-500">Secondary (Fallback)</p>
+                <p className="mt-0.5 font-mono font-semibold text-slate-900">
+                  {aiMonitoring?.providers.secondary || "—"}
+                </p>
+              </div>
+              <div className="rounded-xl bg-slate-50 p-3">
+                <p className="text-[11px] font-medium text-slate-500">Tertiary</p>
+                <p className="mt-0.5 font-mono font-semibold text-slate-900">
+                  {aiMonitoring?.providers.tertiary || "—"}
+                </p>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* Provider Fallback Events */}
+          <Card className="border-slate-200/70 shadow-sm">
+            <CardHeader className="pb-2.5">
+              <CardTitle className="text-sm">Provider Fallback Events</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-2 text-xs">
+              {!aiMonitoring || aiMonitoring.fallback_events.length === 0 ? (
+                <p className="py-4 text-center text-slate-500">
+                  No provider fallback events recorded in this session.
+                </p>
+              ) : (
+                aiMonitoring.fallback_events.map((ev, idx) => (
+                  <div key={`${ev.timestamp}-${idx}`} className="rounded-xl bg-amber-50/70 p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-amber-950">
+                        Resolved by {ev.resolved_provider}:{ev.resolved_model} ({ev.latency_ms} ms)
+                      </span>
+                      <span className="text-[11px] text-slate-500">{formatShortTime(ev.timestamp)}</span>
+                    </div>
+                    {ev.prior_errors.length > 0 && (
+                      <p className="mt-1 break-words text-[11px] text-amber-900">
+                        {ev.prior_errors.join(" | ")}
+                      </p>
+                    )}
+                  </div>
+                ))
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* Slide-Over Detail Drawer (shared by Officer & Admin) */}
       <AnimatePresence>
         {detail && (
-          <>
+          <div className="fixed inset-0 z-40 flex justify-end">
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
@@ -504,19 +819,19 @@ export function OfficerDashboard({ lang }: OfficerDashboardProps) {
                 setDetail(null);
                 setSelectedCode(null);
               }}
-              className="fixed inset-0 z-40 bg-slate-900/30 backdrop-blur-[1px]"
+              className="fixed inset-0 bg-slate-900/35 backdrop-blur-[1px]"
             />
+
             <motion.aside
               initial={{ x: "100%" }}
               animate={{ x: 0 }}
               exit={{ x: "100%" }}
-              transition={{ type: "tween", duration: 0.22 }}
-              className="fixed inset-y-0 right-0 z-50 flex w-full max-w-lg flex-col border-l border-slate-200 bg-white shadow-2xl"
+              transition={{ type: "spring", damping: 28, stiffness: 280 }}
               aria-label="Grievance detail drawer"
+              className="relative z-50 flex h-full w-full max-w-xl flex-col bg-white shadow-2xl"
             >
-              {/* Drawer Header */}
-              <div className="flex items-start justify-between gap-3 border-b border-slate-200 bg-gradient-to-r from-indigo-50/90 to-teal-50/70 px-5 py-4">
-                <div className="min-w-0 space-y-1.5">
+              <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/80 px-5 py-4">
+                <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <h2 className="font-mono text-base font-bold text-slate-900">
                       {detail.grievance.grievance_code}
@@ -524,19 +839,17 @@ export function OfficerDashboard({ lang }: OfficerDashboardProps) {
                     <Badge variant={statusBadgeVariant(detail.grievance.status)}>
                       {detail.grievance.status}
                     </Badge>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {detail.grievance.sensitive ? (
+                    {detail.grievance.sensitive && (
                       <Badge variant="destructive">
                         <ShieldAlert className="h-3 w-3" />
-                        Awaiting human review (Sensitive / Identity-Hiding)
-                      </Badge>
-                    ) : (
-                      <Badge variant={detail.grievance.awaiting_human_review ? "destructive" : "success"}>
-                        {detail.grievance.review_status_label}
+                        Awaiting human review
                       </Badge>
                     )}
                   </div>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    {detail.grievance.department_name || detail.grievance.department_id || "Human Triage"} ·{" "}
+                    {detail.grievance.broad_location_taluka || "Unknown taluka"}
+                  </p>
                 </div>
                 <button
                   type="button"
@@ -551,13 +864,11 @@ export function OfficerDashboard({ lang }: OfficerDashboardProps) {
                 </button>
               </div>
 
-              {/* Drawer Scrollable Body */}
               <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4 text-xs">
-                {/* Langfuse Trace Button */}
                 {detail.grievance.trace_id && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200/80 bg-indigo-50/50 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-indigo-50/60 p-3">
                     <div className="min-w-0">
-                      <p className="text-[11px] font-semibold text-indigo-900">Langfuse Observability</p>
+                      <p className="text-[11px] font-semibold text-indigo-900">Langfuse Trace</p>
                       <p className="truncate font-mono text-[11px] text-slate-600">
                         {detail.grievance.trace_id}
                       </p>
@@ -577,9 +888,8 @@ export function OfficerDashboard({ lang }: OfficerDashboardProps) {
                   </div>
                 )}
 
-                {/* AI Pending Retry Banner */}
                 {(detail.grievance.ai_status === "PENDING" || detail.grievance.ai_status === "FAILED") && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-red-800">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-red-50 p-3 text-red-800">
                     <span className="font-semibold">{t(lang, "aiPendingBadge")}</span>
                     <Button
                       size="sm"
@@ -593,8 +903,7 @@ export function OfficerDashboard({ lang }: OfficerDashboardProps) {
                   </div>
                 )}
 
-                {/* Section 1: AI Summary & Original Complaint */}
-                <div className="space-y-1.5 rounded-xl border border-slate-200/80 bg-white p-3.5">
+                <div className="space-y-1.5 rounded-xl bg-slate-50/70 p-3.5">
                   <p className="font-semibold text-slate-900">AI Summary (Estimate)</p>
                   <p className="break-words text-sm text-slate-800">
                     {detail.grievance.ai_summary || detail.grievance.complaint_text}
@@ -602,12 +911,10 @@ export function OfficerDashboard({ lang }: OfficerDashboardProps) {
                   <p className="pt-1 text-[11px] text-slate-500">
                     Original: {detail.grievance.complaint_text}
                   </p>
-                  <p className="text-[10px] text-slate-400">{detail.grievance.ai_disclaimer}</p>
                 </div>
 
-                {/* Section 2: Policy Gate Reason */}
                 {detail.grievance.policy_rule && (
-                  <div className="space-y-1 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+                  <div className="space-y-1 rounded-xl bg-slate-50/70 p-3.5">
                     <div className="flex items-center gap-1.5 font-semibold text-slate-900">
                       <ShieldCheck className="h-4 w-4 text-indigo-700" />
                       Policy Gate ({detail.grievance.policy_decision})
@@ -616,26 +923,21 @@ export function OfficerDashboard({ lang }: OfficerDashboardProps) {
                   </div>
                 )}
 
-                {/* Section 3: Routing & SLA Risk */}
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div className="space-y-1 rounded-xl border border-slate-200/80 bg-white p-3">
+                  <div className="space-y-1 rounded-xl bg-slate-50/70 p-3">
                     <div className="flex items-center gap-1.5 font-semibold text-slate-900">
                       <GitBranch className="h-3.5 w-3.5 text-teal-700" />
                       Routing
                     </div>
-                    <p className="text-slate-700">Dept: {detail.grievance.department_id || "Human Triage"}</p>
-                    <p className="text-slate-600">
-                      Location: {detail.grievance.broad_location_taluka || "N/A"}
-                      {detail.grievance.broad_location_locality
-                        ? `, ${detail.grievance.broad_location_locality}`
-                        : ""}
+                    <p className="text-slate-700">
+                      {detail.grievance.department_name || detail.grievance.department_id || "Human Triage"}
                     </p>
                   </div>
 
-                  <div className="space-y-1 rounded-xl border border-amber-200/80 bg-amber-50/50 p-3">
+                  <div className="space-y-1 rounded-xl bg-amber-50/60 p-3">
                     <div className="flex items-center gap-1.5 font-semibold text-amber-950">
                       <Clock className="h-3.5 w-3.5 text-amber-700" />
-                      SLA Risk Estimate
+                      SLA Risk (Estimate)
                     </div>
                     <p className="break-words text-amber-900">
                       {detail.grievance.breach_risk_reason || "No SLA estimate available."}
@@ -643,11 +945,10 @@ export function OfficerDashboard({ lang }: OfficerDashboardProps) {
                   </div>
                 </div>
 
-                {/* Section 4: Officer Status Update Form */}
                 {(TRANSITION_OPTIONS[detail.grievance.status] || []).length > 0 && (
                   <form
                     onSubmit={handleStatusUpdate}
-                    className="space-y-2.5 rounded-xl border border-indigo-200/80 bg-indigo-50/30 p-3.5"
+                    className="space-y-2.5 rounded-xl bg-indigo-50/40 p-3.5 ring-1 ring-indigo-100"
                   >
                     <p className="font-semibold text-slate-900">{t(lang, "officerAction")}</p>
                     <select
@@ -673,7 +974,7 @@ export function OfficerDashboard({ lang }: OfficerDashboardProps) {
                       type="text"
                       value={resolutionText}
                       onChange={(e) => setResolutionText(e.target.value)}
-                      placeholder="Optional resolution note"
+                      placeholder="Resolution note for citizen (optional)"
                       className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900 focus:border-indigo-600 focus:outline-none"
                     />
                     <Button
@@ -687,32 +988,29 @@ export function OfficerDashboard({ lang }: OfficerDashboardProps) {
                   </form>
                 )}
 
-                {/* Section 5: Audit Trail (AI_SYSTEM vs Human Actor styling) */}
                 <div className="space-y-2">
                   <p className="font-semibold text-slate-900">{t(lang, "auditLogTitle")}</p>
                   {detail.audit_logs.map((a, idx) => {
                     const isAi = a.actor === "AI_SYSTEM";
                     return (
                       <div
-                        key={idx}
-                        className={`rounded-xl border p-3 text-[11px] ${
-                          isAi
-                            ? "border-indigo-200/70 bg-indigo-50/40"
-                            : "border-teal-200/70 bg-teal-50/40"
-                        }`}
+                        key={`${a.timestamp}-${idx}`}
+                        className={`rounded-xl p-3 ${isAi ? "bg-indigo-50/50" : "bg-teal-50/50"}`}
                       >
-                        <div className="flex flex-wrap items-center justify-between gap-1 font-semibold">
-                          <span className="inline-flex items-center gap-1.5 text-slate-900">
-                            {isAi ? (
-                              <Bot className="h-3.5 w-3.5 text-indigo-700" />
-                            ) : (
-                              <UserCheck className="h-3.5 w-3.5 text-teal-700" />
-                            )}
+                        <div className="flex flex-wrap items-center justify-between gap-1">
+                          <span
+                            className={`inline-flex items-center gap-1 font-semibold ${
+                              isAi ? "text-indigo-900" : "text-teal-900"
+                            }`}
+                          >
+                            {isAi ? <Bot className="h-3.5 w-3.5" /> : <UserCheck className="h-3.5 w-3.5" />}
                             {a.actor} · {a.action}
                           </span>
-                          <Badge variant={isAi ? "default" : "secondary"}>
-                            {a.model || "human"}
-                          </Badge>
+                          {a.confidence !== null && (
+                            <span className="text-[11px] text-slate-500">
+                              {Math.round(a.confidence * 100)}%
+                            </span>
+                          )}
                         </div>
                         <p className="mt-1 break-words text-slate-700">{a.reasoning}</p>
                       </div>
@@ -721,7 +1019,7 @@ export function OfficerDashboard({ lang }: OfficerDashboardProps) {
                 </div>
               </div>
             </motion.aside>
-          </>
+          </div>
         )}
       </AnimatePresence>
 

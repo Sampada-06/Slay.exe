@@ -4,6 +4,7 @@ export interface UserSummary {
   mobile: string;
   role: "citizen" | "officer" | "admin";
   department_id: string | null;
+  department_name?: string | null;
 }
 
 export interface LoginResponse {
@@ -53,6 +54,7 @@ export interface GrievanceItem {
   language: string;
   category_id: string | null;
   department_id: string | null;
+  department_name?: string | null;
   broad_location_taluka: string | null;
   broad_location_locality: string | null;
   status: string;
@@ -169,6 +171,55 @@ export interface AgentEvent {
   timestamp: string;
 }
 
+export interface DepartmentItem {
+  department_id: string;
+  department_name: string;
+  service_scope: string;
+  jurisdiction_type: string;
+  is_real_contact: boolean;
+}
+
+export interface AdminAuditLogItem {
+  id: number;
+  grievance_code: string | null;
+  department_id: string | null;
+  actor: string;
+  action: string;
+  model: string | null;
+  confidence: number | null;
+  timestamp: string;
+  reasoning: string;
+}
+
+export interface AdminAiMonitoring {
+  langfuse_configured: boolean;
+  langfuse_project_url: string | null;
+  date: string;
+  llm_today: {
+    calls: number;
+    cache_hits: number;
+    prompt_tokens: number;
+    completion_tokens: number;
+    total_tokens: number;
+    fallbacks: number;
+  };
+  fallback_events: Array<{
+    timestamp: string;
+    resolved_provider: string;
+    resolved_model: string;
+    attempts: number;
+    latency_ms: number;
+    prior_errors: string[];
+  }>;
+  providers: {
+    primary: string;
+    secondary: string;
+    tertiary: string;
+  };
+  ai_actions_today: number;
+  pending_ai_grievances: number;
+}
+
 const TOKEN_KEY = "complain_solver_jwt";
 
 export function getStoredToken(): string | null {
@@ -239,13 +290,17 @@ export const api = {
       body: JSON.stringify(payload),
     });
   },
-  listGrievances(params?: { status?: string; sensitive?: boolean; mine?: boolean }) {
+  listGrievances(params?: { status?: string; department_id?: string; sensitive?: boolean; mine?: boolean }) {
     const qs = new URLSearchParams();
     if (params?.status) qs.set("status", params.status);
+    if (params?.department_id) qs.set("department_id", params.department_id);
     if (params?.sensitive !== undefined) qs.set("sensitive", String(params.sensitive));
     if (params?.mine) qs.set("mine", "true");
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     return request<GrievanceItem[]>(`/api/grievances${suffix}`);
+  },
+  listDepartments() {
+    return request<DepartmentItem[]>("/api/departments");
   },
   getGrievanceDetail(code: string) {
     return request<GrievanceDetailResponse>(`/api/grievances/${encodeURIComponent(code)}`);
@@ -281,6 +336,12 @@ export const api = {
       `/api/admin/run-sla-scan?near_deadline_hours=${near_deadline_hours}`,
       { method: "POST" }
     );
+  },
+  adminAuditLogs(actorType: "all" | "ai" | "human" = "all") {
+    return request<AdminAuditLogItem[]>(`/api/admin/audit-logs?actor_type=${actorType}&limit=100`);
+  },
+  adminAiMonitoring() {
+    return request<AdminAiMonitoring>("/api/admin/ai-monitoring");
   },
   retryGrievanceAi(code: string) {
     return request<{ grievance: GrievanceItem; pipeline: Record<string, unknown> }>(

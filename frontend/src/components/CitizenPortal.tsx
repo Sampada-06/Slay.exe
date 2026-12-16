@@ -4,6 +4,8 @@ import {
   AlertTriangle,
   Bot,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Circle,
   Database,
   FileText,
@@ -92,6 +94,63 @@ function timelineStageIndex(status: string): number {
   return 0;
 }
 
+function formatCardDate(iso: string | null): string {
+  if (!iso) return "";
+  try {
+    return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  } catch {
+    return "";
+  }
+}
+
+function citizenStatusChip(g: GrievanceItem): {
+  label: string;
+  variant: ReturnType<typeof statusBadgeVariant>;
+  isSensitive?: boolean;
+} {
+  if ((g.sensitive || g.identity_hiding) && g.status !== "RESOLVED" && g.status !== "CLOSED") {
+    return { label: "Awaiting human review", variant: "destructive", isSensitive: true };
+  }
+  switch (g.status) {
+    case "RESOLUTION_SUBMITTED":
+      return { label: "Ready to confirm", variant: "warning" };
+    case "RESOLVED":
+      return { label: "Resolved", variant: "success" };
+    case "CLOSED":
+      return { label: "Completed", variant: "success" };
+    case "ESCALATED":
+      return { label: "Escalated for review", variant: "destructive" };
+    case "REOPENED":
+    case "DISPUTED":
+      return { label: "Reopened", variant: "purple" };
+    case "ASSIGNED":
+    case "IN_PROGRESS":
+      return { label: "In progress", variant: "info" };
+    default:
+      return { label: "Submitted", variant: "neutral" };
+  }
+}
+
+function friendlyStatusLine(g: GrievanceItem): string {
+  const dept = g.department_name || "the assigned department";
+  if ((g.sensitive || g.identity_hiding) && g.status !== "RESOLVED" && g.status !== "CLOSED") {
+    return "Your confidential complaint is kept for human review by a senior officer.";
+  }
+  if (g.status === "RESOLUTION_SUBMITTED") {
+    return `We've logged your complaint and sent it to ${dept}. A field visit is pending.`;
+  }
+  if (g.status === "RESOLVED") {
+    return `${dept} marked this resolved. Please confirm if the issue is fixed.`;
+  }
+  if (g.status === "CLOSED") {
+    return `Completed and closed with ${dept}.`;
+  }
+  if (g.status === "REOPENED" || g.status === "DISPUTED") {
+    return `Reopened for officer review at ${dept}.`;
+  }
+  return `We've logged your complaint and sent it to ${dept}.`;
+}
+
 export function CitizenPortal({ lang }: CitizenPortalProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([
     { role: "assistant", content: t(lang, "welcomeGreeting") },
@@ -113,7 +172,13 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
   const [loadingList, setLoadingList] = useState(false);
   const [disputeTarget, setDisputeTarget] = useState<string | null>(null);
   const [disputeReason, setDisputeReason] = useState("");
+  const [expandedCodes, setExpandedCodes] = useState<Record<string, boolean>>({});
+  const [showCompleted, setShowCompleted] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
+
+  function toggleExpand(code: string) {
+    setExpandedCodes((prev) => ({ ...prev, [code]: !prev[code] }));
+  }
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const eventSourceRef = useRef<EventSource | null>(null);
@@ -666,8 +731,8 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
           </Card>
         )}
 
-        {/* 3. My Grievances */}
-        <Card>
+        {/* 3. My Grievances (Decluttered, Collapsed by Default, Completed Grouped) */}
+        <Card className="border-slate-200/70 shadow-sm">
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-3">
             <CardTitle className="text-base">{t(lang, "myGrievances")}</CardTitle>
             <Button
@@ -685,108 +750,93 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
             {loadingList && grievances.length === 0 ? (
               <CardSkeleton rows={3} />
             ) : grievances.length === 0 ? (
-              <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 py-8 text-center">
+              <div className="flex flex-col items-center justify-center rounded-2xl bg-slate-50/70 px-4 py-8 text-center">
                 <Inbox className="mb-2 h-7 w-7 text-slate-400" />
                 <p className="text-xs font-medium text-slate-600">{t(lang, "noGrievances")}</p>
               </div>
-            ) : (
-              grievances.map((g) => {
+            ) : (() => {
+              const activeGrievances = grievances.filter((g) => g.status !== "CLOSED");
+              const completedGrievances = grievances.filter((g) => g.status === "CLOSED");
+
+              const renderGrievanceCard = (g: GrievanceItem) => {
+                const isExpanded = Boolean(expandedCodes[g.grievance_code]);
+                const chip = citizenStatusChip(g);
                 const stage = timelineStageIndex(g.status);
+                const needsAction = g.status === "RESOLUTION_SUBMITTED" || g.status === "RESOLVED";
+                const shortTitle = g.ai_summary || g.complaint_text;
+                const dateLabel = formatCardDate(g.created_at);
+                const deptLabel = g.department_name || (g.department_id ? `Dept ${g.department_id}` : "Assigned soon");
+
                 return (
                   <div
                     key={g.grievance_code}
-                    className="space-y-2.5 rounded-xl border border-slate-200/80 bg-white p-3.5 text-xs shadow-sm"
+                    className="space-y-2.5 rounded-2xl bg-slate-50/70 p-4 text-xs transition-colors hover:bg-slate-50"
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-1.5">
-                      <span className="font-mono font-semibold text-slate-900">{g.grievance_code}</span>
-                      <div className="flex flex-wrap gap-1">
-                        <Badge variant={statusBadgeVariant(g.status)}>{g.status}</Badge>
-                        {g.sensitive ? (
-                          <Badge variant="destructive">
-                            <ShieldAlert className="h-3 w-3" />
-                            Awaiting human review
-                          </Badge>
-                        ) : (
-                          <Badge variant={g.awaiting_human_review ? "destructive" : "secondary"}>
-                            {g.review_status_label}
-                          </Badge>
-                        )}
-                      </div>
+                    {/* Level 1: Short title + single status chip */}
+                    <div className="flex items-start justify-between gap-2.5">
+                      <p className="line-clamp-1 min-w-0 flex-1 text-sm font-semibold text-slate-900">
+                        {shortTitle}
+                      </p>
+                      <Badge variant={chip.variant} className="shrink-0">
+                        {chip.isSensitive && <ShieldAlert className="h-3 w-3" />}
+                        {chip.label}
+                      </Badge>
                     </div>
 
-                    <p className="break-words text-sm text-slate-800">{g.complaint_text}</p>
-
-                    {/* Compact Status Timeline */}
-                    <div className="grid grid-cols-4 gap-1 pt-0.5 text-[10px] font-medium text-slate-500">
-                      {["Submitted", "In Review", "Draft Ready", "Closed"].map((label, idx) => (
-                        <div key={label} className="space-y-1">
-                          <div
-                            className={`h-1.5 rounded-full ${
-                              idx <= stage ? "bg-indigo-700" : "bg-slate-200"
-                            }`}
-                          />
-                          <span className={idx <= stage ? "text-indigo-900" : "text-slate-400"}>
-                            {label}
-                          </span>
-                        </div>
-                      ))}
+                    {/* Level 2: Department · Date + View details toggle */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                      <span className="truncate">
+                        {deptLabel}
+                        {dateLabel ? ` · ${dateLabel}` : ""}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => toggleExpand(g.grievance_code)}
+                        aria-expanded={isExpanded}
+                        className="inline-flex items-center gap-1 font-semibold text-indigo-700 hover:text-indigo-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                      >
+                        {isExpanded ? "Hide details" : "View details"}
+                        {isExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                      </button>
                     </div>
 
-                    <div className="flex flex-wrap gap-2 text-[11px] text-slate-500">
-                      <span>Taluka: {g.broad_location_taluka || "N/A"}</span>
-                      <span>· Priority: {g.priority}</span>
-                      {g.incident_code && <span>· Incident: {g.incident_code}</span>}
-                    </div>
-
-                    {g.sensitive && (
-                      <div className="flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] font-medium text-red-800">
-                        <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
-                        {t(lang, "sensitiveNotice")}
-                      </div>
-                    )}
-
-                    {(g.resolution_text || g.draft_resolution) && (
-                      <div className="whitespace-pre-line break-words rounded-lg border border-slate-200/80 bg-slate-50 p-2.5 text-[11px] text-slate-700">
-                        {g.resolution_text || g.draft_resolution}
-                      </div>
-                    )}
-
-                    {(g.status === "RESOLUTION_SUBMITTED" || g.status === "RESOLVED") && (
+                    {/* Action button(s) ONLY when citizen action is needed */}
+                    {needsAction && (
                       <div className="space-y-2 pt-1">
-                        <div className="flex flex-wrap gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <Button
                             size="sm"
                             onClick={() => handleConfirmResolution(g.grievance_code)}
-                            className="h-8 rounded-lg bg-emerald-700 text-xs font-semibold text-white hover:bg-emerald-800"
+                            className="h-8 rounded-xl bg-emerald-600 px-3.5 text-xs font-semibold text-white hover:bg-emerald-700"
                           >
                             {t(lang, "confirmResolution")}
                           </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
+                          <button
+                            type="button"
                             onClick={() =>
                               setDisputeTarget(disputeTarget === g.grievance_code ? null : g.grievance_code)
                             }
-                            className="h-8 rounded-lg text-xs"
+                            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-200/60 hover:text-slate-900"
                           >
-                            <AlertTriangle className="h-3.5 w-3.5" />
+                            <AlertTriangle className="h-3 w-3" />
                             {t(lang, "disputeReopen")}
-                          </Button>
+                          </button>
                         </div>
+
                         {disputeTarget === g.grievance_code && (
-                          <div className="flex flex-wrap gap-2">
+                          <div className="flex flex-wrap gap-2 pt-1">
                             <input
                               type="text"
                               value={disputeReason}
                               onChange={(e) => setDisputeReason(e.target.value)}
-                              placeholder="Why is this unresolved?"
-                              className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:border-indigo-600 focus:outline-none"
+                              placeholder="Tell us what is still unresolved..."
+                              className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs focus:border-indigo-600 focus:outline-none"
                             />
                             <Button
                               size="sm"
                               variant="secondary"
                               onClick={() => handleDisputeSubmit(g.grievance_code)}
-                              className="h-8 rounded-lg text-xs"
+                              className="h-8 rounded-xl text-xs"
                             >
                               {t(lang, "submitDispute")}
                             </Button>
@@ -794,10 +844,91 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
                         )}
                       </div>
                     )}
+
+                    {/* Expanded Details: Compact timeline, friendly update, AI draft/precedents & IDs */}
+                    {isExpanded && (
+                      <div className="space-y-3 border-t border-slate-200/70 pt-3">
+                        {/* Compact Step Timeline (only when expanded) */}
+                        <div className="grid grid-cols-4 gap-1.5 text-[10px] font-medium">
+                          {["Submitted", "In Review", "Update Ready", "Completed"].map((label, idx) => (
+                            <div key={label} className="space-y-1">
+                              <div
+                                className={`h-1.5 rounded-full ${
+                                  idx <= stage ? "bg-indigo-600" : "bg-slate-200"
+                                }`}
+                              />
+                              <span className={idx <= stage ? "text-indigo-900" : "text-slate-400"}>
+                                {label}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+
+                        <p className="text-xs leading-relaxed text-slate-700">
+                          {friendlyStatusLine(g)}
+                        </p>
+
+                        {g.sensitive && (
+                          <div className="flex items-center gap-1.5 rounded-xl bg-rose-50 px-3 py-2 text-[11px] font-medium text-rose-800">
+                            <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                            {t(lang, "sensitiveNotice")}
+                          </div>
+                        )}
+
+                        {(g.resolution_text || g.draft_resolution) && (
+                          <div className="whitespace-pre-line break-words rounded-xl bg-white p-3 text-[11px] leading-relaxed text-slate-600 shadow-sm">
+                            {g.resolution_text || g.draft_resolution}
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-500">
+                          <span className="font-mono">Ref: {g.grievance_code}</span>
+                          {g.broad_location_taluka && <span>Taluka: {g.broad_location_taluka}</span>}
+                          {g.incident_code && <span className="font-mono">Group: {g.incident_code}</span>}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 );
-              })
-            )}
+              };
+
+              return (
+                <div className="space-y-3">
+                  {activeGrievances.length === 0 ? (
+                    <p className="py-2 text-center text-xs text-slate-500">No active grievances right now.</p>
+                  ) : (
+                    activeGrievances.map(renderGrievanceCard)
+                  )}
+
+                  {completedGrievances.length > 0 && (
+                    <div className="pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setShowCompleted((v) => !v)}
+                        aria-expanded={showCompleted}
+                        className="flex w-full items-center justify-between rounded-xl bg-slate-100/80 px-3.5 py-2.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100"
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                          Completed ({completedGrievances.length})
+                        </span>
+                        {showCompleted ? (
+                          <ChevronUp className="h-4 w-4 text-slate-500" />
+                        ) : (
+                          <ChevronDown className="h-4 w-4 text-slate-500" />
+                        )}
+                      </button>
+
+                      {showCompleted && (
+                        <div className="mt-2.5 space-y-2.5">
+                          {completedGrievances.map(renderGrievanceCard)}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </CardContent>
         </Card>
       </div>
