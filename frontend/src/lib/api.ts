@@ -1,0 +1,247 @@
+export interface UserSummary {
+  id: number;
+  name: string;
+  mobile: string;
+  role: "citizen" | "officer" | "admin";
+  department_id: string | null;
+}
+
+export interface LoginResponse {
+  access_token: string;
+  token_type: string;
+  user: UserSummary;
+}
+
+export interface ChatMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface IntakeDraft {
+  language: "en" | "hi" | "mr";
+  category_id: string | null;
+  category: string | null;
+  subcategory: string | null;
+  description: string;
+  broad_location_taluka: string | null;
+  broad_location_locality: string | null;
+  urgency: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
+  affected_population: "INDIVIDUAL" | "HOUSEHOLD" | "LOCALITY" | "COMMUNITY_WIDE";
+  sentiment: string;
+  missing_details: string[];
+  confidence: number;
+  ready_for_confirmation: boolean;
+  reply: string;
+}
+
+export interface IntakeTurnResponse {
+  draft: IntakeDraft;
+  provider: string;
+  model: string;
+  latency_ms: number;
+  fallback_used: boolean;
+  trace_id: string | null;
+  trace_url: string | null;
+  ai_disclaimer: string;
+}
+
+export interface GrievanceItem {
+  id: number;
+  grievance_code: string;
+  citizen_id: number | null;
+  complaint_text: string;
+  language: string;
+  category_id: string | null;
+  department_id: string | null;
+  broad_location_taluka: string | null;
+  broad_location_locality: string | null;
+  status: string;
+  awaiting_human_review: boolean;
+  review_status_label: string;
+  priority: string;
+  priority_score: number | null;
+  urgency: string | null;
+  sensitive: boolean;
+  identity_hiding: boolean;
+  ai_status: string;
+  sentiment: string | null;
+  ai_summary: string | null;
+  draft_resolution: string | null;
+  resolution_text: string | null;
+  confidence: number | null;
+  policy_decision: string | null;
+  policy_rule: string | null;
+  incident_id: number | null;
+  incident_code: string | null;
+  sla_days: number | null;
+  sla_deadline: string | null;
+  breach_risk_score: number | null;
+  breach_risk_reason: string | null;
+  trace_id: string | null;
+  ai_disclaimer: string;
+  created_at: string | null;
+  updated_at: string | null;
+  resolved_at: string | null;
+}
+
+export interface GrievanceDetailResponse {
+  grievance: GrievanceItem;
+  status_history: Array<{
+    from_status: string | null;
+    to_status: string;
+    actor: string;
+    reason: string | null;
+    created_at: string;
+  }>;
+  audit_logs: Array<{
+    actor: string;
+    action: string;
+    model: string | null;
+    confidence: number | null;
+    timestamp: string;
+    reasoning: string;
+    metadata: Record<string, unknown> | null;
+  }>;
+  escalations: Array<{
+    id: number;
+    reason: string;
+    risk_score: number | null;
+    escalated_by: string;
+    status: string;
+    created_at: string;
+  }>;
+  disputes: Array<{
+    id: number;
+    reason: string;
+    status: string;
+    created_at: string;
+  }>;
+}
+
+export interface DashboardStats {
+  total_grievances: number;
+  by_status: Record<string, number>;
+  sensitive_grievances: number;
+  open_escalations: number;
+  duplicate_incidents: number;
+  department_open_load: Array<{ department_id: string; open_count: number }>;
+}
+
+export interface AgentEvent {
+  event: string;
+  grievance_code: string;
+  agent: string;
+  message: string;
+  timestamp: string;
+}
+
+const TOKEN_KEY = "complain_solver_jwt";
+
+export function getStoredToken(): string | null {
+  return localStorage.getItem(TOKEN_KEY);
+}
+
+export function setStoredToken(token: string | null): void {
+  if (token) {
+    localStorage.setItem(TOKEN_KEY, token);
+  } else {
+    localStorage.removeItem(TOKEN_KEY);
+  }
+}
+
+async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const token = getStoredToken();
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...(options.headers as Record<string, string> | undefined),
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  const resp = await fetch(path, { ...options, headers });
+  if (!resp.ok) {
+    const errBody = await resp.json().catch(() => ({ detail: resp.statusText }));
+    const detail =
+      typeof errBody.detail === "string"
+        ? errBody.detail
+        : JSON.stringify(errBody.detail || resp.statusText);
+    throw new Error(detail);
+  }
+  return (await resp.json()) as T;
+}
+
+export const api = {
+  login(mobile: string, password: string) {
+    return request<LoginResponse>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ mobile, password }),
+    });
+  },
+  me() {
+    return request<UserSummary>("/api/auth/me");
+  },
+  intakeTurn(messages: ChatMessage[]) {
+    return request<IntakeTurnResponse>("/api/intake/turn", {
+      method: "POST",
+      body: JSON.stringify({ messages }),
+    });
+  },
+  createGrievance(payload: {
+    complaint_text: string;
+    language: string;
+    category_id: string | null;
+    broad_location_taluka: string | null;
+    broad_location_locality: string | null;
+    urgency: string;
+    affected_population: string;
+    sentiment: string;
+    ai_summary: string;
+    confidence: number;
+    confirmed: boolean;
+    run_async?: boolean;
+  }) {
+    return request<{ grievance: GrievanceItem; pipeline: Record<string, unknown> }>("/api/grievances", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+  listGrievances(params?: { status?: string; sensitive?: boolean; mine?: boolean }) {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set("status", params.status);
+    if (params?.sensitive !== undefined) qs.set("sensitive", String(params.sensitive));
+    if (params?.mine) qs.set("mine", "true");
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<GrievanceItem[]>(`/api/grievances${suffix}`);
+  },
+  getGrievanceDetail(code: string) {
+    return request<GrievanceDetailResponse>(`/api/grievances/${encodeURIComponent(code)}`);
+  },
+  confirmResolution(code: string) {
+    return request<{ grievance: GrievanceItem }>(`/api/grievances/${encodeURIComponent(code)}/confirm`, {
+      method: "POST",
+    });
+  },
+  disputeResolution(code: string, reason: string) {
+    return request<{ grievance: GrievanceItem; dispute_id: number }>(
+      `/api/grievances/${encodeURIComponent(code)}/dispute`,
+      {
+        method: "POST",
+        body: JSON.stringify({ reason }),
+      }
+    );
+  },
+  updateStatus(code: string, to_status: string, reason: string, resolution_text?: string) {
+    return request<{ grievance: GrievanceItem }>(`/api/grievances/${encodeURIComponent(code)}/status`, {
+      method: "PATCH",
+      body: JSON.stringify({ to_status, reason, resolution_text: resolution_text || null }),
+    });
+  },
+  dashboardStats() {
+    return request<DashboardStats>("/api/dashboard/stats");
+  },
+  mockWebhookEvents() {
+    return request<{ count: number; events: Array<Record<string, unknown>> }>(
+      "/api/webhooks/mock-receiver/events"
+    );
+  },
+};

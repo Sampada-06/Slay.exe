@@ -1,61 +1,100 @@
-import { motion } from "framer-motion";
-import { ShieldCheck, MessageSquare, Activity } from "lucide-react";
+import { useEffect, useState } from "react";
+import { LogOut, MessageSquare, ShieldCheck, Users } from "lucide-react";
+import { api, getStoredToken, setStoredToken, type UserSummary } from "@/lib/api";
+import { CitizenPortal } from "@/components/CitizenPortal";
+import { LoginView } from "@/components/LoginView";
+import { OfficerDashboard } from "@/components/OfficerDashboard";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 export function App() {
+  const [user, setUser] = useState<UserSummary | null>(null);
+  const [checking, setChecking] = useState(true);
+  const [tab, setTab] = useState<"citizen" | "officer">("citizen");
+
+  useEffect(() => {
+    const token = getStoredToken();
+    if (!token) {
+      setChecking(false);
+      return;
+    }
+    api
+      .me()
+      .then((u) => {
+        setUser(u);
+        setTab(u.role === "citizen" ? "citizen" : "officer");
+      })
+      .catch(() => setStoredToken(null))
+      .finally(() => setChecking(false));
+  }, []);
+
+  function handleLogin(loggedIn: UserSummary) {
+    setUser(loggedIn);
+    setTab(loggedIn.role === "citizen" ? "citizen" : "officer");
+  }
+
+  function handleLogout() {
+    setStoredToken(null);
+    setUser(null);
+  }
+
+  if (checking) {
+    return (
+      <div className="flex min-h-screen items-center justify-center text-sm text-muted-foreground">
+        Loading Complain Solver...
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <LoginView onLogin={handleLogin} />;
+  }
+
   return (
-    <div className="min-h-screen bg-background px-6 py-12">
-      <motion.div
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.35 }}
-        className="mx-auto max-w-3xl space-y-6"
-      >
-        <header className="space-y-2">
-          <div className="inline-flex items-center gap-2 rounded-full bg-secondary px-3 py-1 text-xs font-medium text-secondary-foreground">
-            <ShieldCheck className="h-4 w-4 text-primary" />
-            Phase 1 Foundation Ready
+    <div className="min-h-screen bg-background">
+      <header className="sticky top-0 z-10 border-b border-border bg-card/95 backdrop-blur">
+        <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-3 sm:px-6">
+          <div className="flex items-center gap-2.5">
+            <ShieldCheck className="h-5 w-5 text-primary" />
+            <span className="font-bold tracking-tight">Complain Solver</span>
+            <Badge variant="secondary" className="uppercase">
+              {user.role}
+            </Badge>
           </div>
-          <h1 className="text-3xl font-bold tracking-tight">Complain Solver</h1>
-          <p className="text-muted-foreground">
-            Agentic Grievance Redressal Portal (English / Hindi / Marathi) with Policy Guardrails,
-            ChromaDB Case Memory, and Langfuse Observability.
-          </p>
-        </header>
 
-        <div className="grid gap-4 md:grid-cols-2">
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-base">
-                <MessageSquare className="h-4 w-4 text-primary" />
-                Citizen Intake Portal
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3 text-sm text-muted-foreground">
-              <p>Conversational text &amp; voice complaint submission and live status tracking.</p>
-              <Button variant="default" size="sm" disabled>
-                Coming in Phase 3
-              </Button>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-base">
-                <Activity className="h-4 w-4 text-primary" />
-                Officer &amp; Admin Queue
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3 text-sm text-muted-foreground">
-              <p>Policy-gated triage, duplicate incident grouping, and SLA breach alerts.</p>
-              <Button variant="outline" size="sm" disabled>
-                Coming in Phase 3
-              </Button>
-            </CardContent>
-          </Card>
+          <div className="flex items-center gap-2">
+            {user.role !== "citizen" && (
+              <div className="flex gap-1">
+                <Button
+                  size="sm"
+                  variant={tab === "officer" ? "default" : "outline"}
+                  onClick={() => setTab("officer")}
+                >
+                  <Users className="h-3.5 w-3.5" />
+                  Officer Queue
+                </Button>
+                <Button
+                  size="sm"
+                  variant={tab === "citizen" ? "default" : "outline"}
+                  onClick={() => setTab("citizen")}
+                >
+                  <MessageSquare className="h-3.5 w-3.5" />
+                  Citizen Portal
+                </Button>
+              </div>
+            )}
+            <span className="hidden text-xs text-muted-foreground sm:inline">{user.name}</span>
+            <Button size="sm" variant="outline" onClick={handleLogout}>
+              <LogOut className="h-3.5 w-3.5" />
+              Logout
+            </Button>
+          </div>
         </div>
-      </motion.div>
+      </header>
+
+      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
+        {tab === "officer" && user.role !== "citizen" ? <OfficerDashboard /> : <CitizenPortal />}
+      </main>
     </div>
   );
 }
