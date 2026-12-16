@@ -108,6 +108,18 @@ def _resolve_langfuse_project_id(s: Settings) -> str | None:
     return None
 
 
+def build_project_url(settings: Settings | None = None) -> str | None:
+    """Build a clickable Langfuse Cloud project URL for the Admin AI Monitoring panel."""
+    s = settings or get_settings()
+    if not is_langfuse_configured(s):
+        return None
+    host = (s.langfuse_host.strip() or "https://cloud.langfuse.com").rstrip("/")
+    project_id = _resolve_langfuse_project_id(s)
+    if project_id:
+        return f"{host}/project/{project_id}"
+    return host
+
+
 def build_trace_url(trace_id: str | None, settings: Settings | None = None) -> str | None:
     """Build a clickable Langfuse Cloud trace URL from trace_id using cached project_id (never 404s)."""
     if not trace_id:

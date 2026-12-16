@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from backend.app.core.security import create_access_token, decode_access_token, verify_password
 from backend.app.db.session import get_db
-from backend.app.models.models import User
+from backend.app.models.models import Department, User
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -24,6 +24,14 @@ class UserSummary(BaseModel):
     mobile: str
     role: str
     department_id: str | None = None
+    department_name: str | None = None
+
+
+def _resolve_department_name(db: Session, department_id: str | None) -> str | None:
+    if not department_id:
+        return None
+    dept = db.get(Department, department_id)
+    return dept.department_name if dept is not None else None
 
 
 class TokenResponse(BaseModel):
@@ -76,16 +84,21 @@ def login(body: LoginRequest, db: Session = Depends(get_db)) -> TokenResponse:
             mobile=user.mobile,
             role=user.role,
             department_id=user.department_id,
+            department_name=_resolve_department_name(db, user.department_id),
         ),
     )
 
 
 @router.get("/me", response_model=UserSummary)
-def me(current_user: User = Depends(get_current_user)) -> UserSummary:
+def me(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> UserSummary:
     return UserSummary(
         id=current_user.id,
         name=current_user.name,
         mobile=current_user.mobile,
         role=current_user.role,
         department_id=current_user.department_id,
+        department_name=_resolve_department_name(db, current_user.department_id),
     )
