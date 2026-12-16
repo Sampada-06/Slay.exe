@@ -2,14 +2,26 @@ import { useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import {
   AlertTriangle,
+  Bot,
   CheckCircle2,
+  Circle,
+  Database,
+  FileText,
+  Gauge,
+  GitBranch,
+  Inbox,
+  Layers,
   Loader2,
+  MessageSquareText,
   Mic,
   MicOff,
   RefreshCw,
   Send,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
+  X,
+  Zap,
 } from "lucide-react";
 import {
   api,
@@ -19,7 +31,7 @@ import {
   type IntakeDraft,
 } from "@/lib/api";
 import { t, type UiLang } from "@/lib/i18n";
-import { Badge } from "@/components/ui/badge";
+import { Badge, statusBadgeVariant } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { CardSkeleton, ToastBanner, type ToastMessage } from "@/components/ui/toast";
@@ -41,6 +53,22 @@ interface CitizenPortalProps {
   lang: UiLang;
 }
 
+const QUICK_SUGGESTIONS = [
+  "Pothole on road",
+  "No water supply",
+  "Garbage not collected",
+];
+
+const PIPELINE_STEPS = [
+  { key: "intake", label: "Intake", icon: MessageSquareText },
+  { key: "rag", label: "Memory / RAG", icon: Database },
+  { key: "duplicate", label: "Duplicate check", icon: Layers },
+  { key: "policy", label: "Policy gate", icon: ShieldCheck },
+  { key: "routing", label: "Routing", icon: GitBranch },
+  { key: "predictive", label: "Risk", icon: Gauge },
+  { key: "action", label: "Action", icon: Zap },
+] as const;
+
 const CONSENT_PATTERNS: RegExp[] = [
   /^(?:yes|yeah|yep|ok|okay|sure|fine|agreed?|i agree|confirm(?:ed)?|submit|proceed|go ahead)\b/i,
   /\b(?:submit|confirm)\s+(?:this|it|the\s+(?:request|complaint|grievance|draft)|now|please)\b/i,
@@ -54,6 +82,14 @@ function isConsentPhrase(text: string): boolean {
   const cleaned = text.trim().replace(/[.!?,।]+$/g, "").trim();
   if (!cleaned || cleaned.length > 80) return false;
   return CONSENT_PATTERNS.some((re) => re.test(cleaned));
+}
+
+function timelineStageIndex(status: string): number {
+  if (status === "SUBMITTED") return 0;
+  if (["VALIDATION_PENDING", "ASSIGNED", "IN_PROGRESS", "ESCALATED", "DISPUTED", "REOPENED"].includes(status)) return 1;
+  if (status === "RESOLUTION_SUBMITTED") return 2;
+  if (status === "RESOLVED" || status === "CLOSED") return 3;
+  return 0;
 }
 
 export function CitizenPortal({ lang }: CitizenPortalProps) {
@@ -77,11 +113,11 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
   const [loadingList, setLoadingList] = useState(false);
   const [disputeTarget, setDisputeTarget] = useState<string | null>(null);
   const [disputeReason, setDisputeReason] = useState("");
-  const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const eventSourceRef = useRef<EventSource | null>(null);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setSpeechLang(lang === "mr" ? "mr-IN" : lang === "hi" ? "hi-IN" : "en-IN");
@@ -92,13 +128,17 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
     );
   }, [lang]);
 
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, sending]);
+
   async function refreshMyGrievances() {
     setLoadingList(true);
     try {
       const items = await api.listGrievances({ mine: true });
       setGrievances(items);
-    } catch {
-      // ignore transient errors
+    } catch (err) {
+      console.error("Failed to fetch grievances:", err);
     } finally {
       setLoadingList(false);
     }
@@ -137,7 +177,8 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
       setInput((prev) => (prev ? `${prev} ${transcript}` : transcript));
     };
     rec.onerror = (ev) => {
-      setChatError(`Voice error: ${ev.error}`);
+      console.error("SpeechRecognition error:", ev.error);
+      setChatError("Voice capture did not succeed. Please try again or type your message.");
       setListening(false);
     };
     rec.onend = () => setListening(false);
@@ -154,7 +195,8 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
       const res = await api.intakeTurn(nextMessages.filter((m, idx) => !(idx === 0 && m.role === "assistant")));
       setDraft(res.draft);
       setMessages((prev) => [...prev, { role: "assistant", content: res.draft.reply }]);
-    } catch {
+    } catch (err) {
+      console.error("Intake API error:", err);
       const friendly = t(lang, "assistantBusy");
       setChatError(friendly);
       setLastFailedMessages(nextMessages);
@@ -164,16 +206,14 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
     }
   }
 
-  async function handleSendTurn(e: React.FormEvent) {
-    e.preventDefault();
-    const text = input.trim();
+  async function submitUserText(rawText: string) {
+    const text = rawText.trim();
     if (!text || sending) return;
 
     const nextMessages: ChatMessage[] = [...messages, { role: "user", content: text }];
     setMessages(nextMessages);
     setInput("");
 
-    // If a draft is already displayed and citizen types a consent phrase, point to the Confirm button without calling LLM again
     if (draft && isConsentPhrase(text)) {
       setChatError(null);
       setLastFailedMessages(null);
@@ -182,6 +222,11 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
     }
 
     await sendConversationToIntake(nextMessages);
+  }
+
+  async function handleSendTurn(e: React.FormEvent) {
+    e.preventDefault();
+    await submitUserText(input);
   }
 
   function subscribeToSse(code: string) {
@@ -197,8 +242,8 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
           es.close();
           refreshMyGrievances();
         }
-      } catch {
-        // ignore malformed chunk
+      } catch (err) {
+        console.error("SSE parse error:", err);
       }
     };
     ["pipeline_started", "agent_started", "agent_finished", "pipeline_finished", "pipeline_failed"].forEach(
@@ -214,7 +259,6 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
     if (!draft || submitting) return;
     setSubmitting(true);
     setChatError(null);
-    setActionMsg(null);
     try {
       const userComplaint = messages
         .filter((m) => m.role === "user")
@@ -235,99 +279,146 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
         run_async: false,
       });
       const code = created.grievance.grievance_code;
-      const msg = `Submitted ${code} — status: ${created.grievance.status} (${created.grievance.review_status_label})`;
-      setActionMsg(msg);
+      const msg = `Submitted ${code} — ${created.grievance.status} (${created.grievance.review_status_label})`;
       setToast({ kind: "success", text: msg });
       subscribeToSse(code);
       setDraft(null);
       setMessages([{ role: "assistant", content: t(lang, "welcomeGreeting") }]);
       await refreshMyGrievances();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Submission failed";
-      setChatError(msg);
-      setToast({ kind: "error", text: msg });
+      console.error("Submission error:", err);
+      const friendly = t(lang, "assistantBusy");
+      setChatError(friendly);
+      setToast({ kind: "error", text: friendly });
     } finally {
       setSubmitting(false);
     }
   }
 
   async function handleConfirmResolution(code: string) {
-    setActionMsg(null);
     try {
       const res = await api.confirmResolution(code);
-      setActionMsg(`${code} confirmed and moved to ${res.grievance.status}.`);
+      setToast({ kind: "success", text: `${code} confirmed (${res.grievance.status}).` });
       await refreshMyGrievances();
     } catch (err) {
-      setActionMsg(err instanceof Error ? err.message : "Could not confirm");
+      console.error("Confirm resolution error:", err);
+      setToast({ kind: "error", text: "Could not confirm resolution. Please try again." });
     }
   }
 
   async function handleDisputeSubmit(code: string) {
     if (!disputeReason.trim()) return;
-    setActionMsg(null);
     try {
       const res = await api.disputeResolution(code, disputeReason.trim());
-      setActionMsg(`${code} disputed and automatically ${res.grievance.status} for human review.`);
+      setToast({ kind: "success", text: `${code} disputed and moved to ${res.grievance.status}.` });
       setDisputeTarget(null);
       setDisputeReason("");
       await refreshMyGrievances();
     } catch (err) {
-      setActionMsg(err instanceof Error ? err.message : "Could not dispute");
+      console.error("Dispute error:", err);
+      setToast({ kind: "error", text: "Could not submit dispute. Please try again." });
     }
   }
 
+  function getStepState(agentKey: string): { state: "waiting" | "running" | "done"; message: string | null } {
+    const finished = [...sseEvents].reverse().find((e) => e.agent === agentKey && e.event === "agent_finished");
+    if (finished) return { state: "done", message: finished.message };
+    const started = [...sseEvents].reverse().find((e) => e.agent === agentKey && e.event === "agent_started");
+    if (started) return { state: "running", message: started.message };
+    return { state: "waiting", message: null };
+  }
+
+  const isEmptyChat = messages.length === 1 && messages[0].role === "assistant";
+
   return (
-    <div className="grid min-w-0 gap-5 lg:grid-cols-12">
-      {/* Left: Conversational Intake Chat */}
-      <div className="min-w-0 space-y-4 lg:col-span-7">
-        <Card>
-          <CardHeader className="flex flex-wrap items-center justify-between gap-2 pb-3">
-            <div className="min-w-0">
-              <CardTitle className="text-lg">{t(lang, "assistantTitle")}</CardTitle>
-              <p className="text-xs text-muted-foreground">{t(lang, "assistantSubtitle")}</p>
+    <div className="grid min-w-0 items-start gap-6 lg:grid-cols-12">
+      {/* LEFT (~60%): Tall Viewport Chat Panel */}
+      <div className="min-w-0 lg:col-span-7">
+        <Card className="flex flex-col overflow-hidden border-slate-200/90 shadow-md shadow-indigo-950/5 lg:h-[calc(100vh-6.5rem)] lg:min-h-[560px]">
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-gradient-to-r from-indigo-50/80 via-white to-teal-50/70 px-5 py-3.5">
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-800 text-white shadow-sm">
+                <Bot className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <CardTitle className="truncate text-base">{t(lang, "assistantTitle")}</CardTitle>
+                <p className="truncate text-xs text-slate-600">{t(lang, "assistantSubtitle")}</p>
+              </div>
             </div>
             <select
               value={speechLang}
               onChange={(e) => setSpeechLang(e.target.value as SpeechLang)}
               aria-label="Voice language"
-              className="rounded-md border border-input bg-background px-2 py-1 text-xs"
+              className="rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-600/20"
             >
               <option value="mr-IN">मराठी (Voice)</option>
               <option value="hi-IN">हिंदी (Voice)</option>
               <option value="en-IN">English (Voice)</option>
             </select>
           </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="max-h-72 space-y-3 overflow-y-auto rounded-lg border border-border bg-muted/30 p-3">
-              {messages.map((m, i) => (
-                <motion.div
-                  key={i}
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}
-                >
-                  <div
-                    className={`max-w-[88%] break-words rounded-2xl px-3.5 py-2 text-sm ${
-                      m.role === "user"
-                        ? "bg-primary text-primary-foreground"
-                        : "border border-border bg-card text-foreground"
-                    }`}
-                  >
-                    {m.content}
-                  </div>
-                </motion.div>
-              ))}
-              {sending && (
-                <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  {t(lang, "analyzing")}
-                </div>
-              )}
-            </div>
 
-            {chatError && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
-                <span>{chatError}</span>
+          {/* Messages Scroll Area */}
+          <div className="flex-1 space-y-3.5 overflow-y-auto bg-slate-50/50 px-4 py-4 sm:px-5">
+            {messages.map((m, i) => (
+              <motion.div
+                key={i}
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.2 }}
+                className={`flex items-end gap-2 ${m.role === "user" ? "justify-end" : "justify-start"}`}
+              >
+                {m.role === "assistant" && (
+                  <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-teal-600/15 text-teal-700">
+                    <Bot className="h-4 w-4" />
+                  </div>
+                )}
+                <div
+                  className={`max-w-[82%] break-words px-4 py-2.5 text-sm leading-relaxed shadow-sm ${
+                    m.role === "user"
+                      ? "rounded-2xl rounded-br-sm bg-indigo-800 text-white"
+                      : "rounded-2xl rounded-bl-sm border border-slate-200/80 bg-white text-slate-800"
+                  }`}
+                >
+                  {m.content}
+                </div>
+              </motion.div>
+            ))}
+
+            {/* Quick-suggestion chips on empty state */}
+            {isEmptyChat && !sending && (
+              <div className="flex flex-wrap gap-2 pl-9 pt-1">
+                {QUICK_SUGGESTIONS.map((chip) => (
+                  <button
+                    key={chip}
+                    type="button"
+                    onClick={() => setInput(chip)}
+                    className="rounded-full border border-indigo-200 bg-white px-3 py-1.5 text-xs font-medium text-indigo-800 shadow-sm transition-colors hover:border-indigo-400 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600"
+                  >
+                    {chip}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Typing Indicator */}
+            {sending && (
+              <div className="flex items-center gap-2 pl-9 text-xs text-slate-600">
+                <div className="inline-flex items-center gap-1 rounded-2xl border border-slate-200 bg-white px-3.5 py-2 shadow-sm">
+                  <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-indigo-600 [animation-delay:-0.3s]" />
+                  <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-indigo-600 [animation-delay:-0.15s]" />
+                  <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-indigo-600" />
+                  <span className="ml-2 text-slate-600">{t(lang, "analyzing")}</span>
+                </div>
+              </div>
+            )}
+            <div ref={chatEndRef} />
+          </div>
+
+          {/* Friendly Dismissible Error Banner */}
+          {chatError && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-800">
+              <span className="font-medium">{chatError}</span>
+              <div className="flex items-center gap-1.5">
                 {lastFailedMessages && (
                   <Button
                     type="button"
@@ -335,225 +426,382 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
                     variant="outline"
                     disabled={sending}
                     onClick={() => sendConversationToIntake(lastFailedMessages)}
+                    className="h-7 rounded-lg border-red-300 bg-white text-xs text-red-800 hover:bg-red-100"
                   >
-                    <RefreshCw className="h-3.5 w-3.5" />
+                    <RefreshCw className="h-3 w-3" />
                     {t(lang, "retryMessage")}
                   </Button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => setChatError(null)}
+                  aria-label="Dismiss error"
+                  className="rounded p-1 text-red-700 hover:bg-red-100"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
               </div>
-            )}
+            </div>
+          )}
 
-            <form onSubmit={handleSendTurn} className="flex min-w-0 gap-2">
-              <Button
+          {/* Fixed Bottom Input Bar with Prominent Mic Button */}
+          <form
+            onSubmit={handleSendTurn}
+            className="flex min-w-0 items-center gap-2.5 border-t border-slate-200/80 bg-white px-4 py-3"
+          >
+            <div className="relative shrink-0">
+              {listening && (
+                <span className="pointer-events-none absolute inset-0 animate-ping rounded-full bg-teal-400/60" />
+              )}
+              <button
                 type="button"
-                variant={listening ? "default" : "outline"}
-                size="default"
                 onClick={toggleVoiceInput}
-                title="Voice input"
-                className="shrink-0 px-3"
+                aria-label={listening ? "Stop voice recording" : "Start voice input"}
+                title={listening ? "Stop listening" : "Tap to speak"}
+                className={`relative flex h-11 w-11 items-center justify-center rounded-full shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 ${
+                  listening
+                    ? "bg-teal-600 text-white"
+                    : "border border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100"
+                }`}
               >
-                {listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
-              </Button>
-              <input
-                type="text"
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                placeholder={t(lang, "inputPlaceholder")}
-                className="min-w-0 flex-1 rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
-              />
-              <Button
-                type="submit"
-                disabled={sending || !input.trim()}
-                className="shrink-0"
-                aria-label={t(lang, "send")}
-                title={t(lang, "send")}
-              >
-                <Send className="h-4 w-4" />
-                <span className="hidden sm:inline">{t(lang, "send")}</span>
-              </Button>
-            </form>
+                {listening ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
+              </button>
+            </div>
+
+            <input
+              type="text"
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              placeholder={t(lang, "inputPlaceholder")}
+              className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-600/20"
+            />
+
+            <Button
+              type="submit"
+              disabled={sending || !input.trim()}
+              aria-label={t(lang, "send")}
+              title={t(lang, "send")}
+              className="h-11 shrink-0 rounded-xl bg-indigo-800 px-4 font-semibold text-white hover:bg-indigo-900"
+            >
+              <Send className="h-4 w-4" />
+              <span className="hidden sm:inline">{t(lang, "send")}</span>
+            </Button>
+          </form>
+        </Card>
+      </div>
+
+      {/* RIGHT (~40%): Sticky Column (Draft Card -> Live Pipeline Stepper -> My Grievances) */}
+      <div className="min-w-0 space-y-5 lg:sticky lg:top-20 lg:col-span-5">
+        {/* 1. Structured Draft Card (Always Visible) */}
+        <Card className={draft ? "border-indigo-300 shadow-md shadow-indigo-950/5" : "border-slate-200/80"}>
+          <CardHeader className="pb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <CardTitle className="flex items-center gap-2 text-base">
+                <Sparkles className="h-4 w-4 text-indigo-700" />
+                {t(lang, "draftTitle")}
+              </CardTitle>
+              {draft ? (
+                <Badge variant={draft.ready_for_confirmation ? "success" : "warning"}>
+                  {draft.ready_for_confirmation ? t(lang, "readyConfirm") : t(lang, "detailsNeeded")}
+                </Badge>
+              ) : (
+                <Badge variant="neutral">Waiting</Badge>
+              )}
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-3.5 text-xs">
+            {!draft ? (
+              <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 py-6 text-center">
+                <FileText className="mb-2 h-7 w-7 text-slate-400" />
+                <p className="text-xs font-medium text-slate-600">
+                  Start chatting or tap a suggestion to build your structured grievance draft.
+                </p>
+              </div>
+            ) : (
+              <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant="default">
+                    {draft.category_id ? `${draft.category_id} · ${draft.subcategory}` : "Unmatched (Human Review)"}
+                  </Badge>
+                  <Badge variant="secondary">
+                    AI Confidence: {Math.round(draft.confidence * 100)}%
+                  </Badge>
+                  <Badge variant="outline">{draft.sentiment}</Badge>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-slate-600">Taluka</label>
+                    <input
+                      type="text"
+                      value={draft.broad_location_taluka || ""}
+                      onChange={(e) =>
+                        setDraft({ ...draft, broad_location_taluka: e.target.value || null })
+                      }
+                      placeholder="e.g. Bhokar, Nanded"
+                      className="w-full rounded-lg border border-slate-200 bg-slate-50/60 px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-600 focus:bg-white focus:outline-none"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-slate-600">Locality</label>
+                    <input
+                      type="text"
+                      value={draft.broad_location_locality || ""}
+                      onChange={(e) =>
+                        setDraft({ ...draft, broad_location_locality: e.target.value || null })
+                      }
+                      placeholder="Town / Ward / Street"
+                      className="w-full rounded-lg border border-slate-200 bg-slate-50/60 px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-600 focus:bg-white focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-slate-600">Summary (Editable)</label>
+                  <textarea
+                    rows={2}
+                    value={draft.description}
+                    onChange={(e) => setDraft({ ...draft, description: e.target.value })}
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50/60 px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-600 focus:bg-white focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="flex items-center gap-2 text-[11px] font-semibold text-slate-600">
+                    Urgency:
+                    <select
+                      value={draft.urgency}
+                      onChange={(e) =>
+                        setDraft({ ...draft, urgency: e.target.value as IntakeDraft["urgency"] })
+                      }
+                      className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-800"
+                    >
+                      <option value="LOW">LOW</option>
+                      <option value="MEDIUM">MEDIUM</option>
+                      <option value="HIGH">HIGH</option>
+                      <option value="CRITICAL">CRITICAL</option>
+                    </select>
+                  </label>
+                  {draft.missing_details.length > 0 && (
+                    <span className="text-[11px] font-medium text-amber-700">
+                      Missing: {draft.missing_details.join(", ")}
+                    </span>
+                  )}
+                </div>
+
+                <Button
+                  onClick={handleConfirmSubmit}
+                  disabled={submitting}
+                  className="h-10 w-full rounded-xl bg-indigo-800 font-semibold text-white hover:bg-indigo-900"
+                >
+                  {submitting ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      {t(lang, "submitting")}
+                    </>
+                  ) : (
+                    t(lang, "confirmSubmit")
+                  )}
+                </Button>
+                <p className="text-center text-[11px] text-slate-500">
+                  AI fields are estimates. Explicit confirmation is required before submission.
+                </p>
+              </motion.div>
+            )}
           </CardContent>
         </Card>
 
-        {/* Live Structured Draft Confirmation Card */}
-        {draft && (
-          <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
-            <Card className="border-primary/40">
-              <CardHeader className="pb-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <CardTitle className="flex items-center gap-2 text-base">
-                    <Sparkles className="h-4 w-4 text-primary" />
-                    {t(lang, "draftTitle")}
-                  </CardTitle>
-                  <Badge variant={draft.ready_for_confirmation ? "success" : "warning"}>
-                    {draft.ready_for_confirmation ? t(lang, "readyConfirm") : t(lang, "detailsNeeded")}
-                  </Badge>
-                </div>
-              </CardHeader>
-              <CardContent className="space-y-3 text-sm">
-                <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
-                  <div>
-                    <span className="text-muted-foreground">Category:</span>{" "}
-                    <span className="font-medium">
-                      {draft.category_id ? `${draft.category_id} — ${draft.subcategory}` : "Unmatched (Human Review)"}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-muted-foreground">Taluka:</span>{" "}
-                    <span className="font-medium">{draft.broad_location_taluka || "Not provided"}</span>
-                  </div>
-                  <div>
-                    <span className="text-muted-foreground">Urgency / Sentiment:</span>{" "}
-                    <span className="font-medium">
-                      {draft.urgency} / {draft.sentiment}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-muted-foreground">AI Confidence (Estimate):</span>{" "}
-                    <span className="font-medium">{Math.round(draft.confidence * 100)}%</span>
-                  </div>
-                </div>
-                <p className="break-words rounded bg-muted/50 p-2 text-xs text-muted-foreground">
-                  {draft.description}
-                </p>
-                {draft.missing_details.length > 0 && (
-                  <p className="text-xs text-amber-700">
-                    Missing details: {draft.missing_details.join(", ")}
-                  </p>
-                )}
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                  <span className="text-[11px] text-muted-foreground">
-                    AI fields are estimates. Explicit confirmation is required to submit.
-                  </span>
-                  <Button size="sm" onClick={handleConfirmSubmit} disabled={submitting}>
-                    {submitting ? t(lang, "submitting") : t(lang, "confirmSubmit")}
-                  </Button>
-                </div>
-              </CardContent>
-            </Card>
-          </motion.div>
-        )}
-
-        {/* Live SSE Agent Timeline */}
-        {activeCode && sseEvents.length > 0 && (
-          <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-base">
-                {t(lang, "livePipeline")} ({activeCode})
-              </CardTitle>
+        {/* 2. Live Agent Pipeline Vertical Stepper */}
+        {activeCode && (
+          <Card className="border-teal-200/80 shadow-sm">
+            <CardHeader className="pb-3">
+              <div className="flex items-center justify-between gap-2">
+                <CardTitle className="text-base">{t(lang, "livePipeline")}</CardTitle>
+                <Badge variant="secondary" className="font-mono">
+                  {activeCode}
+                </Badge>
+              </div>
             </CardHeader>
-            <CardContent className="space-y-1.5 text-xs">
-              {sseEvents
-                .filter((e) => e.event === "agent_finished" || e.event === "pipeline_finished")
-                .map((ev, idx) => (
+            <CardContent className="space-y-2.5 text-xs">
+              {PIPELINE_STEPS.map((step) => {
+                const { state, message } = getStepState(step.key);
+                const Icon = step.icon;
+                return (
                   <motion.div
-                    key={idx}
-                    initial={{ opacity: 0, x: -6 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    className="flex items-start gap-2 rounded border border-border bg-muted/20 px-2.5 py-1.5"
+                    key={step.key}
+                    initial={{ opacity: 0.7 }}
+                    animate={{ opacity: 1 }}
+                    className={`flex items-start gap-3 rounded-xl border px-3 py-2 transition-colors ${
+                      state === "done"
+                        ? "border-emerald-200 bg-emerald-50/40"
+                        : state === "running"
+                        ? "border-indigo-200 bg-indigo-50/50"
+                        : "border-slate-100 bg-slate-50/40"
+                    }`}
                   >
-                    <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                    <div className="min-w-0 break-words">
-                      <span className="font-semibold uppercase text-foreground">{ev.agent}: </span>
-                      <span className="text-muted-foreground">{ev.message}</span>
+                    <div className="mt-0.5 shrink-0">
+                      {state === "done" ? (
+                        <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                      ) : state === "running" ? (
+                        <Loader2 className="h-4 w-4 animate-spin text-indigo-700" />
+                      ) : (
+                        <Circle className="h-4 w-4 text-slate-300" />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 font-semibold text-slate-800">
+                        <Icon className="h-3.5 w-3.5 text-indigo-700" />
+                        <span>{step.label}</span>
+                      </div>
+                      {message && (
+                        <p className="mt-0.5 break-words text-[11px] leading-snug text-slate-600">
+                          {message}
+                        </p>
+                      )}
                     </div>
                   </motion.div>
-                ))}
+                );
+              })}
             </CardContent>
           </Card>
         )}
-      </div>
 
-      {/* Right: My Grievances Tracker */}
-      <div className="min-w-0 space-y-4 lg:col-span-5">
+        {/* 3. My Grievances */}
         <Card>
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-3">
-            <CardTitle className="text-lg">{t(lang, "myGrievances")}</CardTitle>
-            <Button variant="outline" size="sm" onClick={refreshMyGrievances} disabled={loadingList}>
+            <CardTitle className="text-base">{t(lang, "myGrievances")}</CardTitle>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={refreshMyGrievances}
+              disabled={loadingList}
+              className="h-8 rounded-lg text-xs"
+            >
               <RefreshCw className={`h-3.5 w-3.5 ${loadingList ? "animate-spin" : ""}`} />
               {t(lang, "refresh")}
             </Button>
           </CardHeader>
           <CardContent className="space-y-3">
-            {actionMsg && (
-              <div className="break-words rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
-                {actionMsg}
-              </div>
-            )}
             {loadingList && grievances.length === 0 ? (
               <CardSkeleton rows={3} />
             ) : grievances.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
-                {t(lang, "noGrievances")}
+              <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 py-8 text-center">
+                <Inbox className="mb-2 h-7 w-7 text-slate-400" />
+                <p className="text-xs font-medium text-slate-600">{t(lang, "noGrievances")}</p>
               </div>
             ) : (
-              grievances.map((g) => (
-                <div key={g.grievance_code} className="space-y-2 rounded-lg border border-border p-3 text-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-1">
-                    <span className="font-mono font-semibold">{g.grievance_code}</span>
-                    <div className="flex flex-wrap gap-1">
-                      <Badge variant={g.sensitive ? "destructive" : "default"}>{g.status}</Badge>
-                      <Badge variant={g.awaiting_human_review ? "warning" : "secondary"}>
-                        {g.review_status_label}
-                      </Badge>
-                    </div>
-                  </div>
-                  <p className="break-words text-foreground">{g.complaint_text}</p>
-                  <div className="flex flex-wrap gap-2 text-[11px] text-muted-foreground">
-                    <span>Taluka: {g.broad_location_taluka || "N/A"}</span>
-                    <span>Priority: {g.priority}</span>
-                    {g.incident_code && <span>Incident: {g.incident_code}</span>}
-                  </div>
-                  {g.sensitive && (
-                    <div className="flex items-center gap-1.5 rounded bg-amber-50 px-2 py-1 text-[11px] text-amber-800">
-                      <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
-                      {t(lang, "sensitiveNotice")}
-                    </div>
-                  )}
-                  {(g.resolution_text || g.draft_resolution) && (
-                    <div className="whitespace-pre-line break-words rounded bg-muted/50 p-2 text-[11px] text-foreground">
-                      {g.resolution_text || g.draft_resolution}
-                    </div>
-                  )}
-                  {(g.status === "RESOLUTION_SUBMITTED" || g.status === "RESOLVED") && (
-                    <div className="space-y-2 pt-1">
-                      <div className="flex flex-wrap gap-2">
-                        <Button size="sm" onClick={() => handleConfirmResolution(g.grievance_code)}>
-                          {t(lang, "confirmResolution")}
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() =>
-                            setDisputeTarget(disputeTarget === g.grievance_code ? null : g.grievance_code)
-                          }
-                        >
-                          <AlertTriangle className="h-3.5 w-3.5" />
-                          {t(lang, "disputeReopen")}
-                        </Button>
+              grievances.map((g) => {
+                const stage = timelineStageIndex(g.status);
+                return (
+                  <div
+                    key={g.grievance_code}
+                    className="space-y-2.5 rounded-xl border border-slate-200/80 bg-white p-3.5 text-xs shadow-sm"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="font-mono font-semibold text-slate-900">{g.grievance_code}</span>
+                      <div className="flex flex-wrap gap-1">
+                        <Badge variant={statusBadgeVariant(g.status)}>{g.status}</Badge>
+                        {g.sensitive ? (
+                          <Badge variant="destructive">
+                            <ShieldAlert className="h-3 w-3" />
+                            Awaiting human review
+                          </Badge>
+                        ) : (
+                          <Badge variant={g.awaiting_human_review ? "destructive" : "secondary"}>
+                            {g.review_status_label}
+                          </Badge>
+                        )}
                       </div>
-                      {disputeTarget === g.grievance_code && (
-                        <div className="flex flex-wrap gap-2">
-                          <input
-                            type="text"
-                            value={disputeReason}
-                            onChange={(e) => setDisputeReason(e.target.value)}
-                            placeholder="Why is this unresolved?"
-                            className="min-w-0 flex-1 rounded border border-input bg-background px-2 py-1 text-xs"
+                    </div>
+
+                    <p className="break-words text-sm text-slate-800">{g.complaint_text}</p>
+
+                    {/* Compact Status Timeline */}
+                    <div className="grid grid-cols-4 gap-1 pt-0.5 text-[10px] font-medium text-slate-500">
+                      {["Submitted", "In Review", "Draft Ready", "Closed"].map((label, idx) => (
+                        <div key={label} className="space-y-1">
+                          <div
+                            className={`h-1.5 rounded-full ${
+                              idx <= stage ? "bg-indigo-700" : "bg-slate-200"
+                            }`}
                           />
-                          <Button size="sm" variant="secondary" onClick={() => handleDisputeSubmit(g.grievance_code)}>
-                            {t(lang, "submitDispute")}
+                          <span className={idx <= stage ? "text-indigo-900" : "text-slate-400"}>
+                            {label}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="flex flex-wrap gap-2 text-[11px] text-slate-500">
+                      <span>Taluka: {g.broad_location_taluka || "N/A"}</span>
+                      <span>· Priority: {g.priority}</span>
+                      {g.incident_code && <span>· Incident: {g.incident_code}</span>}
+                    </div>
+
+                    {g.sensitive && (
+                      <div className="flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] font-medium text-red-800">
+                        <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                        {t(lang, "sensitiveNotice")}
+                      </div>
+                    )}
+
+                    {(g.resolution_text || g.draft_resolution) && (
+                      <div className="whitespace-pre-line break-words rounded-lg border border-slate-200/80 bg-slate-50 p-2.5 text-[11px] text-slate-700">
+                        {g.resolution_text || g.draft_resolution}
+                      </div>
+                    )}
+
+                    {(g.status === "RESOLUTION_SUBMITTED" || g.status === "RESOLVED") && (
+                      <div className="space-y-2 pt-1">
+                        <div className="flex flex-wrap gap-2">
+                          <Button
+                            size="sm"
+                            onClick={() => handleConfirmResolution(g.grievance_code)}
+                            className="h-8 rounded-lg bg-emerald-700 text-xs font-semibold text-white hover:bg-emerald-800"
+                          >
+                            {t(lang, "confirmResolution")}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() =>
+                              setDisputeTarget(disputeTarget === g.grievance_code ? null : g.grievance_code)
+                            }
+                            className="h-8 rounded-lg text-xs"
+                          >
+                            <AlertTriangle className="h-3.5 w-3.5" />
+                            {t(lang, "disputeReopen")}
                           </Button>
                         </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              ))
+                        {disputeTarget === g.grievance_code && (
+                          <div className="flex flex-wrap gap-2">
+                            <input
+                              type="text"
+                              value={disputeReason}
+                              onChange={(e) => setDisputeReason(e.target.value)}
+                              placeholder="Why is this unresolved?"
+                              className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:border-indigo-600 focus:outline-none"
+                            />
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => handleDisputeSubmit(g.grievance_code)}
+                              className="h-8 rounded-lg text-xs"
+                            >
+                              {t(lang, "submitDispute")}
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
             )}
           </CardContent>
         </Card>
       </div>
+
       <ToastBanner toast={toast} onClose={() => setToast(null)} />
     </div>
   );
