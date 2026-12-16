@@ -60,6 +60,7 @@ def evaluate_policy(
     *,
     category_id: str | None,
     confidence: float | None,
+    broad_location_taluka: str | None = None,
     urgency: str | None = None,
     affected_population: str | None = None,
     confidence_threshold: float = DEFAULT_CONFIDENCE_THRESHOLD,
@@ -150,6 +151,20 @@ def evaluate_policy(
             sensitive=False,
             identity_hiding=False,
             auto_resolution_allowed=False,
+            sla_days=cat.sla_days,
+            priority=prio,
+            priority_score=score,
+        )
+
+    # Rule 3b: Location (taluka) must be known before auto-resolution.
+    if not (broad_location_taluka or "").strip():
+        return PolicyEvaluation(
+            decision="HUMAN_REVIEW",
+            rule_id="POLICY_MISSING_LOCATION",
+            rule_reason="Location (taluka) is missing; mandatory human review before auto-resolution.",
+            sensitive=False,
+            identity_hiding=False,
+            auto_resolution_allowed=True,
             sla_days=cat.sla_days,
             priority=prio,
             priority_score=score,

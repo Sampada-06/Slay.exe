@@ -84,12 +84,25 @@ class DisputeRequest(BaseModel):
     reason: str = Field(..., min_length=3, max_length=1000)
 
 
+def _compute_review_status_label(g: Grievance) -> tuple[bool, str]:
+    if g.status in {"RESOLVED", "CLOSED"}:
+        return False, g.status.title()
+    if g.sensitive or g.identity_hiding:
+        return True, "Awaiting human review (Sensitive / Identity-Hiding)"
+    if g.policy_decision == "HUMAN_REVIEW" or g.status in {"VALIDATION_PENDING", "ESCALATED", "REOPENED", "DISPUTED"}:
+        return True, "Awaiting human review"
+    if g.status == "RESOLUTION_SUBMITTED":
+        return False, "Awaiting citizen confirmation"
+    return True, "Awaiting officer action"
+
+
 def _serialize_grievance(g: Grievance, db: Session) -> dict[str, Any]:
     incident_code = None
     if g.incident_id is not None:
         inc = db.get(Incident, g.incident_id)
         if inc is not None:
             incident_code = inc.incident_code
+    awaiting_human_review, review_status_label = _compute_review_status_label(g)
     return {
         "id": g.id,
         "grievance_code": g.grievance_code,
@@ -101,6 +114,8 @@ def _serialize_grievance(g: Grievance, db: Session) -> dict[str, Any]:
         "broad_location_taluka": g.broad_location_taluka,
         "broad_location_locality": g.broad_location_locality,
         "status": g.status,
+        "awaiting_human_review": awaiting_human_review,
+        "review_status_label": review_status_label,
         "priority": g.priority,
         "priority_score": g.priority_score,
         "urgency": g.urgency,
@@ -195,7 +210,10 @@ def intake_turn(body: IntakeTurnRequest, db: Session = Depends(get_db)) -> dict[
                     public=True,
                 )
                 trace_id = lf.get_current_trace_id()
-                trace_url = lf.get_trace_url(trace_id=trace_id)
+                try:
+                    trace_url = lf.get_trace_url(trace_id=trace_id)
+                except Exception:
+                    trace_url = None
             lf.flush()
         else:
             draft, llm_res = run_intake_turn(conv, db, llm_manager=mgr)

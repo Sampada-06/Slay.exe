@@ -79,17 +79,108 @@ def test_sensitive_cases_never_auto_close_dedicated(tmp_path: Path) -> None:
 def test_policy_low_confidence_and_unknown_category(tmp_path: Path) -> None:
     SessionCls, _ = _make_seeded_db(tmp_path)
     with SessionCls() as db:
-        low_conf = evaluate_policy(db, category_id="C001", confidence=0.50)
+        low_conf = evaluate_policy(db, category_id="C001", confidence=0.50, broad_location_taluka="Bhokar")
         assert low_conf.decision == "HUMAN_REVIEW"
         assert low_conf.rule_id == "POLICY_LOW_CONFIDENCE"
 
-        unknown = evaluate_policy(db, category_id="C999", confidence=0.99)
+        unknown = evaluate_policy(db, category_id="C999", confidence=0.99, broad_location_taluka="Bhokar")
         assert unknown.decision == "HUMAN_REVIEW"
         assert unknown.rule_id == "POLICY_UNKNOWN_CATEGORY"
 
         route = route_grievance(db, category_id="C999", broad_location_taluka="Bhokar")
         assert route.department_id is None
         assert route.needs_human_routing is True
+
+
+def test_missing_location_policy_and_duplicate_skip(tmp_path: Path) -> None:
+    """Regression test for E16-E18: missing taluka -> HUMAN_REVIEW and skip duplicate grouping."""
+    SessionCls, _ = _make_seeded_db(tmp_path)
+    with SessionCls() as db:
+        pol = evaluate_policy(db, category_id="C001", confidence=0.95, broad_location_taluka=None)
+        assert pol.decision == "HUMAN_REVIEW"
+        assert pol.rule_id == "POLICY_MISSING_LOCATION"
+
+        g1 = Grievance(
+            grievance_code="GRV-NOLOC-1",
+            complaint_text="Water tank leaking on main road.",
+            language="en",
+            category_id="C003",
+            broad_location_taluka=None,
+            status="SUBMITTED",
+            confidence=0.92,
+        )
+        g2 = Grievance(
+            grievance_code="GRV-NOLOC-2",
+            complaint_text="Water tank leaking on main road.",
+            language="en",
+            category_id="C003",
+            broad_location_taluka=None,
+            status="SUBMITTED",
+            confidence=0.92,
+        )
+        db.add_all([g1, g2])
+        db.commit()
+        db.refresh(g1)
+        db.refresh(g2)
+
+        res1 = run_grievance_pipeline(
+            db, g1, embedding_model="sentence-transformers/all-MiniLM-L6-v2", dev_english_only=True, enable_langfuse=False
+        )
+        res2 = run_grievance_pipeline(
+            db, g2, embedding_model="sentence-transformers/all-MiniLM-L6-v2", dev_english_only=True, enable_langfuse=False
+        )
+        assert res1["policy_decision"] == "HUMAN_REVIEW"
+        assert res1["policy_rule"] == "POLICY_MISSING_LOCATION"
+        assert res2["policy_decision"] == "HUMAN_REVIEW"
+        assert res2["incident_code"] is None
+        assert "missing" in res2["duplicate_explanation"].lower()
+
+
+def test_sensitive_ui_review_label_and_honest_draft_text(tmp_path: Path) -> None:
+    from backend.app.api.grievances import _serialize_grievance
+
+    SessionCls, _ = _make_seeded_db(tmp_path)
+    with SessionCls() as db:
+        gs = Grievance(
+            grievance_code="GRV-SENS-UI",
+            complaint_text="Confidential women safety issue in Nanded.",
+            language="en",
+            category_id="C017",
+            broad_location_taluka="Nanded",
+            status="SUBMITTED",
+            confidence=0.95,
+        )
+        gr = Grievance(
+            grievance_code="GRV-ROUT-UI",
+            complaint_text="Potholes near Bhokar Town bus stand.",
+            language="en",
+            category_id="C001",
+            broad_location_taluka="Bhokar",
+            status="SUBMITTED",
+            confidence=0.95,
+        )
+        db.add_all([gs, gr])
+        db.commit()
+        db.refresh(gs)
+        db.refresh(gr)
+
+        run_grievance_pipeline(
+            db, gs, embedding_model="sentence-transformers/all-MiniLM-L6-v2", dev_english_only=True, enable_langfuse=False
+        )
+        run_grievance_pipeline(
+            db, gr, embedding_model="sentence-transformers/all-MiniLM-L6-v2", dev_english_only=True, enable_langfuse=False
+        )
+        db.refresh(gs)
+        db.refresh(gr)
+
+        ser_s = _serialize_grievance(gs, db)
+        assert ser_s["awaiting_human_review"] is True
+        assert "Awaiting human review" in ser_s["review_status_label"]
+
+        ser_r = _serialize_grievance(gr, db)
+        assert ser_r["review_status_label"] == "Awaiting citizen confirmation"
+        assert "logged and routed" in (ser_r["draft_resolution"] or "").lower()
+        assert "inspection is pending" in (ser_r["draft_resolution"] or "").lower()
 
 
 def test_vector_store_refuses_mismatched_embedding_model() -> None:

@@ -175,19 +175,23 @@ def _draft_resolution_from_precedents(
     cited = select_resolved_precedents(rag, limit=2)
     dept_label = routing.department_name or "the concerned department"
     if cited:
-        precedent_lines = [f"- {p['grievance_id']}: {p['resolution_text']}" for p in cited]
+        precedent_lines = [
+            f"- {p['grievance_id']} ({p['broad_location_taluka']}): {p['resolution_text']}" for p in cited
+        ]
         draft = (
-            f"[AI Draft Resolution — awaiting citizen confirmation] "
-            f"A work order has been logged with {dept_label} for your complaint ({grievance.grievance_code}). "
-            f"Based on similar resolved cases:\n"
+            f"[AI Draft Update — awaiting citizen confirmation] "
+            f"Your complaint ({grievance.grievance_code}) request has been logged and routed to {dept_label}; "
+            f"field inspection is pending (the underlying issue is NOT yet fixed on the ground). "
+            f"Reference actions taken in similar past resolved cases:\n"
             + "\n".join(precedent_lines)
-            + "\nPlease confirm if this resolves your issue, or dispute to reopen for officer review."
+            + "\nOnce the department completes the work, please confirm resolution or dispute to reopen for officer review."
         )
         return draft, cited
     return (
-        f"[AI Draft Resolution — awaiting citizen confirmation] "
-        f"Your complaint ({grievance.grievance_code}) has been logged with {dept_label} "
-        "for standard redressal. Please confirm once resolved, or dispute to reopen."
+        f"[AI Draft Update — awaiting citizen confirmation] "
+        f"Your complaint ({grievance.grievance_code}) request has been logged and routed to {dept_label}; "
+        "field inspection is pending (the underlying issue is NOT yet fixed on the ground). "
+        "Please confirm once resolved, or dispute to reopen for officer review."
     ), []
 
 

@@ -305,6 +305,7 @@ def run_grievance_pipeline(
                 db,
                 category_id=state.get("category_id"),
                 confidence=state.get("confidence"),
+                broad_location_taluka=state.get("broad_location_taluka"),
                 urgency=state.get("urgency"),
                 affected_population=state.get("affected_population"),
             )
@@ -485,7 +486,11 @@ def run_grievance_pipeline(
                 ),
             ):
                 trace_id = lf.get_current_trace_id()
-                trace_url = lf.get_trace_url(trace_id=trace_id)
+                try:
+                    trace_url = lf.get_trace_url(trace_id=trace_id)
+                except Exception as url_exc:
+                    logger.warning("langfuse_get_trace_url_failed err=%s", url_exc)
+                    trace_url = None
                 initial_state["trace_id"] = trace_id
                 initial_state["trace_url"] = trace_url
 

@@ -50,6 +50,16 @@ def detect_and_group_duplicates(
     NEVER deletes, discards, or silently merges grievances: every grievance retains its own
     unique grievance_code and independent status history.
     """
+    if not (grievance.broad_location_taluka or "").strip():
+        return DuplicateResult(
+            is_duplicate_group=False,
+            incident_id=None,
+            incident_code=None,
+            matched_grievance_codes=[],
+            best_similarity=0.0,
+            explanation="Skipped duplicate grouping because location (taluka) is missing.",
+        )
+
     cutoff = datetime.now(timezone.utc) - timedelta(days=window_days)
     stmt = select(Grievance).where(
         Grievance.id != grievance.id,
