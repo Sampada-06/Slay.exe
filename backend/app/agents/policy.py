@@ -63,6 +63,7 @@ def evaluate_policy(
     broad_location_taluka: str | None = None,
     urgency: str | None = None,
     affected_population: str | None = None,
+    embedding_failed: bool = False,
     confidence_threshold: float = DEFAULT_CONFIDENCE_THRESHOLD,
 ) -> PolicyEvaluation:
     """Pure deterministic policy gate. Sensitive & Identity-Hiding cases ALWAYS stay in HUMAN_REVIEW."""
@@ -162,6 +163,20 @@ def evaluate_policy(
             decision="HUMAN_REVIEW",
             rule_id="POLICY_MISSING_LOCATION",
             rule_reason="Location (taluka) is missing; mandatory human review before auto-resolution.",
+            sensitive=False,
+            identity_hiding=False,
+            auto_resolution_allowed=True,
+            sla_days=cat.sla_days,
+            priority=prio,
+            priority_score=score,
+        )
+
+    # Rule 3c: If embedding service failed (RAG & Duplicate unavailable), require human review (never fake).
+    if embedding_failed:
+        return PolicyEvaluation(
+            decision="HUMAN_REVIEW",
+            rule_id="POLICY_EMBEDDING_FAILED_HUMAN_REVIEW",
+            rule_reason="Embedding service failed (case memory & duplicate check unavailable); routed to human review.",
             sensitive=False,
             identity_hiding=False,
             auto_resolution_allowed=True,

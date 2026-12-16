@@ -282,6 +282,12 @@ export const api = {
       { method: "POST" }
     );
   },
+  retryGrievanceAi(code: string) {
+    return request<{ grievance: GrievanceItem; pipeline: Record<string, unknown> }>(
+      `/api/grievances/${encodeURIComponent(code)}/retry-ai`,
+      { method: "POST" }
+    );
+  },
   mockWebhookEvents() {
     return request<{ count: number; events: Array<Record<string, unknown>> }>(
       "/api/webhooks/mock-receiver/events"

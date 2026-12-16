@@ -104,6 +104,17 @@ export function OfficerDashboard({ lang }: OfficerDashboardProps) {
     }
   }
 
+  async function handleRetryAi(code: string) {
+    setUpdateMsg(null);
+    try {
+      const res = await api.retryGrievanceAi(code);
+      setUpdateMsg(`Retried AI for ${code}: ai_status=${res.grievance.ai_status}, status=${res.grievance.status}`);
+      await Promise.all([loadDashboard(), loadDetail(code)]);
+    } catch (err) {
+      setUpdateMsg(err instanceof Error ? err.message : "AI retry failed");
+    }
+  }
+
   async function handleStatusUpdate(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedCode || !reason.trim()) return;
@@ -314,6 +325,9 @@ export function OfficerDashboard({ lang }: OfficerDashboardProps) {
                           {g.incident_code && <Badge variant="secondary">Group: {g.incident_code}</Badge>}
                         </div>
                         <div className="flex flex-wrap gap-1.5">
+                          {(g.ai_status === "PENDING" || g.ai_status === "FAILED") && (
+                            <Badge variant="destructive">{t(lang, "aiPendingBadge")}</Badge>
+                          )}
                           <Badge variant={g.sensitive ? "destructive" : "default"}>{g.status}</Badge>
                           <Badge variant={g.awaiting_human_review ? "warning" : "success"}>
                             {g.review_status_label}
@@ -363,6 +377,20 @@ export function OfficerDashboard({ lang }: OfficerDashboardProps) {
                     <p className="font-medium text-muted-foreground">Citizen Complaint</p>
                     <p className="mt-1 break-words text-sm text-foreground">{detail.grievance.complaint_text}</p>
                   </div>
+
+                  {(detail.grievance.ai_status === "PENDING" || detail.grievance.ai_status === "FAILED") && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-red-200 bg-red-50 p-2.5 text-red-800">
+                      <span>{t(lang, "aiPendingBadge")}</span>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => handleRetryAi(detail.grievance.grievance_code)}
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        {t(lang, "retryAi")}
+                      </Button>
+                    </div>
+                  )}
 
                   {detail.grievance.breach_risk_reason && (
                     <div className="rounded border border-amber-200 bg-amber-50 p-2 text-amber-900">

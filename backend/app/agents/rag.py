@@ -15,6 +15,7 @@ class RAGResult:
     collection_name: str = ""
     embedding_model: str = ""
     dev_english_only: bool = False
+    embedding_failed: bool = False
 
 
 def retrieve_similar_cases(
@@ -25,6 +26,7 @@ def retrieve_similar_cases(
     model_name: str | None = None,
     collection_name: str | None = None,
     dev_english_only: bool = False,
+    precomputed_embedding: list[float] | None = None,
 ) -> RAGResult:
     """Retrieve top-k historical grievances as supporting evidence only (never the final decision)."""
     hits = query_history_collection(
@@ -34,6 +36,7 @@ def retrieve_similar_cases(
         model_name=model_name,
         collection_name=collection_name,
         dev_english_only=dev_english_only,
+        precomputed_embedding=precomputed_embedding,
     )
     if not hits:
         return RAGResult(
@@ -55,4 +58,5 @@ def retrieve_similar_cases(
         collection_name=top["collection"],
         embedding_model=top["embedding_model"],
         dev_english_only=top["dev_english_only"],
+        embedding_failed=False,
     )

@@ -26,6 +26,7 @@ class DuplicateResult:
     matched_grievance_codes: list[str]
     best_similarity: float
     explanation: str
+    embedding_failed: bool = False
 
 
 def _cosine_similarity(a: list[float], b: list[float]) -> float:
@@ -44,6 +45,7 @@ def detect_and_group_duplicates(
     similarity_threshold: float = DEFAULT_SIMILARITY_THRESHOLD,
     window_days: int = DEFAULT_WINDOW_DAYS,
     model_name: str | None = None,
+    precomputed_embedding: list[float] | None = None,
 ) -> DuplicateResult:
     """Group semantically similar grievances in the same taluka and time window under one Root Incident ID.
 
@@ -79,12 +81,17 @@ def detect_and_group_duplicates(
             explanation="No recent grievances in the same taluka/time window.",
         )
 
-    texts = [grievance.complaint_text] + [c.complaint_text for c in candidates]
-    vectors = encode_texts(texts, model_name)
-    target_vec = vectors[0]
+    if precomputed_embedding is not None:
+        target_vec = precomputed_embedding
+        cand_vecs = encode_texts([c.complaint_text for c in candidates], model_name)
+    else:
+        texts = [grievance.complaint_text] + [c.complaint_text for c in candidates]
+        vectors = encode_texts(texts, model_name)
+        target_vec = vectors[0]
+        cand_vecs = vectors[1:]
 
     matches: list[tuple[Grievance, float]] = []
-    for cand, vec in zip(candidates, vectors[1:]):
+    for cand, vec in zip(candidates, cand_vecs):
         sim = _cosine_similarity(target_vec, vec)
         # Small locality boost if exact same locality
         if (

@@ -47,13 +47,16 @@ def seed_default_users(db: Session, passwords: dict[str, str] | None = None) -> 
     inserted = 0
     skipped = 0
     for item in DEFAULT_SEED_USERS:
+        role = item["role"]
+        explicit_password = (passwords or {}).get(role) or getattr(settings, item["env_attr"], "").strip()
         existing = db.execute(select(User).where(User.mobile == item["mobile"])).scalar_one_or_none()
         if existing is not None:
+            if explicit_password:
+                existing.password_hash = hash_password(explicit_password)
             skipped += 1
             continue
 
-        role = item["role"]
-        raw_password = (passwords or {}).get(role) or getattr(settings, item["env_attr"], "").strip()
+        raw_password = explicit_password
         if not raw_password:
             raw_password = secrets.token_urlsafe(12)
             logger.warning(

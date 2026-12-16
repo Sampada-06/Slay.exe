@@ -14,8 +14,10 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from backend.app.services.vector_store import (
     encode_texts,
+    get_embedding_stats,
     get_or_create_history_collection,
     query_history_collection,
+    reset_embedding_stats,
 )
 
 
@@ -57,8 +59,9 @@ def build_vector_store(
     model_name: str | None = None,
     collection_name: str | None = None,
     dev_english_only: bool = False,
-    batch_size: int = 128,
+    batch_size: int = 100,
 ) -> dict[str, Any]:
+    reset_embedding_stats()
     src = csv_path or (PROJECT_ROOT / "data" / "raw" / "mock_grievance_history.csv")
 
     with open(src, "r", encoding="utf-8-sig", newline="") as f:
@@ -106,8 +109,8 @@ def build_vector_store(
             }
         )
 
-    for start in range(0, len(rows), batch_size):
-        end = start + batch_size
+    for batch_num, start in enumerate(range(0, len(rows), batch_size), start=1):
+        end = min(start + batch_size, len(rows))
         batch_docs = documents[start:end]
         batch_embeds = encode_texts(batch_docs, model_id)
         collection.upsert(
@@ -116,13 +119,18 @@ def build_vector_store(
             documents=batch_docs,
             metadatas=metadatas[start:end],
         )
+        print(f"  Upserted batch {batch_num}: rows {start + 1}-{end} (total in collection: {collection.count()})", flush=True)
 
+    stats = get_embedding_stats()
     return {
         "csv_rows": len(rows),
         "collection_name": col_name,
         "collection_metadata": collection.metadata,
         "collection_count": collection.count(),
         "embedding_model": model_id,
+        "embedding_api_calls": stats["api_calls"],
+        "embedding_cache_hits": stats["cache_hits"],
+        "texts_embedded_fresh": stats["texts_embedded"],
     }
 
 

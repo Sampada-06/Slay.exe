@@ -77,6 +77,7 @@ class CreateGrievanceRequest(BaseModel):
         description="Must be True: citizen must explicitly confirm before final submission.",
     )
     run_async: bool = False
+    run_intake_in_pipeline: bool = False
 
 
 class StatusUpdateRequest(BaseModel):
@@ -294,6 +295,7 @@ def create_grievance(
         db,
         grievance,
         affected_population=body.affected_population,
+        run_intake_in_pipeline=body.run_intake_in_pipeline,
         send_webhook_http=False,
     )
     db.refresh(grievance)
@@ -670,6 +672,31 @@ def list_incidents(
             }
         )
     return results
+
+
+@router.post("/grievances/{grievance_code}/retry-ai")
+def retry_grievance_ai(
+    grievance_code: str,
+    run_intake: bool = True,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Officer/Admin endpoint to retry AI processing on a grievance with ai_status PENDING or FAILED."""
+    if current_user.role not in {"officer", "admin"}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Officer or Admin role required")
+
+    g = db.execute(select(Grievance).where(Grievance.grievance_code == grievance_code)).scalar_one_or_none()
+    if g is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Grievance not found")
+
+    pipeline_result = run_grievance_pipeline(
+        db,
+        g,
+        run_intake_in_pipeline=run_intake and (g.category_id is None or g.ai_status in {"PENDING", "FAILED"}),
+        send_webhook_http=False,
+    )
+    db.refresh(g)
+    return {"grievance": _serialize_grievance(g, db), "pipeline": pipeline_result}
 
 
 @router.post("/admin/run-sla-scan")

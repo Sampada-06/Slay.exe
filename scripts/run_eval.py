@@ -61,8 +61,8 @@ def load_eval_cases(eval_dir: Path) -> list[dict]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run Phase 2 evaluation suite.")
-    parser.add_argument("--embedding-model", default="sentence-transformers/all-MiniLM-L6-v2")
-    parser.add_argument("--dev-english-only", action="store_true", default=True)
+    parser.add_argument("--embedding-model", default="gemini:gemini-embedding-001")
+    parser.add_argument("--dev-english-only", action="store_true", default=False)
     parser.add_argument("--langfuse", action="store_true", default=False)
     args = parser.parse_args()
 

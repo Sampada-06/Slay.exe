@@ -38,7 +38,7 @@ class Settings(BaseSettings):
 
     # Vector store
     chroma_dir: str = str(PROJECT_ROOT / "data" / "chroma")
-    embedding_model: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+    embedding_model: str = "gemini:gemini-embedding-001"
 
     # Langfuse
     langfuse_public_key: str = ""

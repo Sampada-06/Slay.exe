@@ -16,10 +16,15 @@ from backend.app.agents.policy import PolicyEvaluation, evaluate_policy
 from backend.app.agents.predictive import PredictiveResult, predict_sla_breach_risk
 from backend.app.agents.rag import RAGResult, retrieve_similar_cases
 from backend.app.agents.routing import RoutingResult, route_grievance
-from backend.app.llm.manager import LLMManager
+from backend.app.llm.manager import LLMError, LLMManager
 from backend.app.models.models import Grievance
 from backend.app.services.events import event_bus
 from backend.app.services.observability import get_langfuse_client, redact_pii
+from backend.app.services.vector_store import (
+    EmbeddingProviderError,
+    encode_texts,
+    get_embedding_stats,
+)
 
 logger = logging.getLogger("complain_solver.graph")
 
@@ -39,6 +44,9 @@ class PipelineState(TypedDict, total=False):
     trace_url: str | None
 
     intake_draft: dict[str, Any] | None
+    query_embedding: list[float] | None
+    embedding_failed: bool
+    embedding_error: str | None
     rag: RAGResult
     duplicate: DuplicateResult
     policy: PolicyEvaluation
@@ -210,19 +218,29 @@ def run_grievance_pipeline(
             message="Case Memory (RAG) retrieval started",
         )
         with _span("rag_case_memory", {"complaint_text": state["complaint_text"]}) as sp:
+            query_vec: list[float] | None = None
+            emb_failed = False
+            emb_err: str | None = None
             try:
+                # Compute ONE query embedding per grievance, shared by RAG and Duplicate
+                vecs = encode_texts([state["complaint_text"]], embedding_model)
+                query_vec = vecs[0] if vecs else None
                 rag_res = retrieve_similar_cases(
                     state["complaint_text"],
                     top_k=5,
                     chroma_dir=chroma_dir,
                     model_name=embedding_model,
                     dev_english_only=dev_english_only,
+                    precomputed_embedding=query_vec,
                 )
-            except Exception as exc:
-                logger.warning("rag_retrieval_unavailable err=%s", exc)
+            except (EmbeddingProviderError, Exception) as exc:
+                logger.warning("rag_retrieval_failed err=%s", exc)
+                emb_failed = True
+                emb_err = f"{type(exc).__name__}: {exc}"
                 rag_res = RAGResult(
                     similar_cases=[],
-                    evidence_rationale=f"Case memory unavailable ({type(exc).__name__}); proceeding without precedents.",
+                    evidence_rationale=f"RAG FAILED ({type(exc).__name__}): embedding/vector lookup unavailable; not faked.",
+                    embedding_failed=True,
                 )
             if sp is not None:
                 sp.update(
@@ -232,6 +250,7 @@ def run_grievance_pipeline(
                             "top_ids": [c["id"] for c in rag_res.similar_cases[:5]],
                             "rationale": rag_res.evidence_rationale,
                             "dev_english_only": rag_res.dev_english_only,
+                            "embedding_failed": emb_failed,
                         }
                     )
                 )
@@ -241,7 +260,12 @@ def run_grievance_pipeline(
                 agent="rag",
                 message=rag_res.evidence_rationale,
             )
-            return {"rag": rag_res}
+            return {
+                "rag": rag_res,
+                "query_embedding": query_vec,
+                "embedding_failed": emb_failed,
+                "embedding_error": emb_err,
+            }
 
     def duplicate_node(state: PipelineState) -> PipelineState:
         event_bus.emit(
@@ -254,22 +278,37 @@ def run_grievance_pipeline(
             "duplicate_detection",
             {"grievance_code": state["grievance_code"], "taluka": state.get("broad_location_taluka")},
         ) as sp:
-            try:
-                dup_res = detect_and_group_duplicates(
-                    db,
-                    grievance,
-                    model_name=embedding_model,
-                )
-            except Exception as exc:
-                logger.warning("duplicate_detection_unavailable err=%s", exc)
+            emb_failed = bool(state.get("embedding_failed", False))
+            if emb_failed:
                 dup_res = DuplicateResult(
                     is_duplicate_group=False,
                     incident_id=None,
                     incident_code=None,
                     matched_grievance_codes=[],
                     best_similarity=0.0,
-                    explanation=f"Duplicate check skipped ({type(exc).__name__}).",
+                    explanation=f"Duplicate check FAILED (embedding unavailable: {state.get('embedding_error')}); not faked.",
+                    embedding_failed=True,
                 )
+            else:
+                try:
+                    dup_res = detect_and_group_duplicates(
+                        db,
+                        grievance,
+                        model_name=embedding_model,
+                        precomputed_embedding=state.get("query_embedding"),
+                    )
+                except (EmbeddingProviderError, Exception) as exc:
+                    logger.warning("duplicate_detection_failed err=%s", exc)
+                    emb_failed = True
+                    dup_res = DuplicateResult(
+                        is_duplicate_group=False,
+                        incident_id=None,
+                        incident_code=None,
+                        matched_grievance_codes=[],
+                        best_similarity=0.0,
+                        explanation=f"Duplicate check FAILED ({type(exc).__name__}); not faked.",
+                        embedding_failed=True,
+                    )
             if sp is not None:
                 sp.update(
                     output=redact_pii(
@@ -279,6 +318,7 @@ def run_grievance_pipeline(
                             "matched_codes": dup_res.matched_grievance_codes,
                             "best_similarity": dup_res.best_similarity,
                             "explanation": dup_res.explanation,
+                            "embedding_failed": emb_failed,
                         }
                     )
                 )
@@ -288,7 +328,7 @@ def run_grievance_pipeline(
                 agent="duplicate",
                 message=dup_res.explanation,
             )
-            return {"duplicate": dup_res}
+            return {"duplicate": dup_res, "embedding_failed": emb_failed}
 
     def policy_node(state: PipelineState) -> PipelineState:
         event_bus.emit(
@@ -299,7 +339,11 @@ def run_grievance_pipeline(
         )
         with _span(
             "policy_master_gate",
-            {"category_id": state.get("category_id"), "confidence": state.get("confidence")},
+            {
+                "category_id": state.get("category_id"),
+                "confidence": state.get("confidence"),
+                "embedding_failed": state.get("embedding_failed", False),
+            },
         ) as sp:
             pol_res = evaluate_policy(
                 db,
@@ -308,6 +352,7 @@ def run_grievance_pipeline(
                 broad_location_taluka=state.get("broad_location_taluka"),
                 urgency=state.get("urgency"),
                 affected_population=state.get("affected_population"),
+                embedding_failed=bool(state.get("embedding_failed", False)),
             )
             if sp is not None:
                 sp.update(
@@ -528,6 +573,9 @@ def run_grievance_pipeline(
             "incident_code": final_state["duplicate"].incident_code,
             "duplicate_explanation": final_state["duplicate"].explanation,
             "rag_evidence_rationale": final_state["rag"].evidence_rationale,
+            "rag_embedding_failed": final_state["rag"].embedding_failed,
+            "duplicate_embedding_failed": final_state["duplicate"].embedding_failed,
+            "embedding_stats": get_embedding_stats(),
             "similar_cases": final_state["rag"].similar_cases,
             "cited_precedents": final_state["action_summary"].get("cited_precedents", []),
             "breach_risk_score": final_state["predictive"].breach_risk_score,
@@ -538,6 +586,32 @@ def run_grievance_pipeline(
             "llm_call_count": len(llm_calls),
             "trace_id": trace_id,
             "trace_url": trace_url,
+        }
+    except LLMError as exc:
+        logger.warning("grievance_pipeline_llm_unavailable code=%s err=%s", grievance.grievance_code, exc)
+        db.rollback()
+        grievance.ai_status = "PENDING"
+        write_ai_audit_log(
+            db,
+            grievance_id=grievance.id,
+            action="pipeline_llm_unavailable",
+            model=model_used or "central_llm_manager",
+            confidence=None,
+            reasoning=f"All LLM providers unavailable ({type(exc).__name__}); grievance saved with ai_status=PENDING for retry/human review.",
+        )
+        db.commit()
+        event_bus.emit(
+            grievance.grievance_code,
+            event="pipeline_failed",
+            agent="pipeline",
+            message="LLM providers unavailable; grievance saved with ai_status=PENDING for retry and human review.",
+        )
+        return {
+            "grievance_code": grievance.grievance_code,
+            "status": grievance.status,
+            "ai_status": grievance.ai_status,
+            "error": str(exc),
+            "retryable": True,
         }
     except Exception as exc:
         logger.exception("grievance_pipeline_failed code=%s", grievance.grievance_code)

@@ -11,6 +11,7 @@ from backend.app.agents.graph import run_grievance_pipeline
 from backend.app.agents.intake import run_intake_turn
 from backend.app.agents.policy import evaluate_policy
 from backend.app.agents.routing import route_grievance
+from backend.app.core.config import get_settings
 from backend.app.db.session import get_db, init_db
 from backend.app.llm.manager import BaseLLMProvider, LLMCallResult, LLMManager
 from backend.app.main import app
@@ -263,7 +264,11 @@ def test_duplicate_grouping_preserves_individual_grievance_codes(tmp_path: Path)
         assert any(a.actor == "AI_SYSTEM" and a.reasoning and a.timestamp for a in audits)
 
 
-def test_status_transition_validation_and_confirm_dispute_api(tmp_path: Path) -> None:
+def test_status_transition_validation_and_confirm_dispute_api(tmp_path: Path, monkeypatch) -> None:
+    from backend.app.core.config import get_settings
+
+    monkeypatch.setenv("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
+    get_settings.cache_clear()
     SessionCls, passwords = _make_seeded_db(tmp_path)
 
     def override_get_db():
@@ -372,6 +377,7 @@ def test_status_transition_validation_and_confirm_dispute_api(tmp_path: Path) ->
         assert '"agent": "webhook"' in body_text
     finally:
         app.dependency_overrides.clear()
+        get_settings.cache_clear()
 
 
 class CaptureThinkingProvider(BaseLLMProvider):
@@ -524,6 +530,7 @@ def test_role_gating_citizen_isolation_and_officer_endpoints(tmp_path: Path) -> 
         assert all(item["grievance_code"] != code_a for item in list_b)
     finally:
         app.dependency_overrides.clear()
+        get_settings.cache_clear()
 
 
 def test_scenario_c_three_reporters_grouped_and_pre_breach_escalation(tmp_path: Path) -> None:
@@ -610,5 +617,107 @@ def test_scenario_c_three_reporters_grouped_and_pre_breach_escalation(tmp_path: 
             .first()
         )
         assert wh_row is not None
+
+
+def test_failure_drills_all_llms_down_and_embedding_failure(tmp_path: Path) -> None:
+    """Failure drills (b) and (c): all LLMs down -> PENDING + retry; embedding failure -> HUMAN_REVIEW (not faked)."""
+    from backend.app.llm.manager import AuthenticationError
+
+    class AlwaysFailProvider(BaseLLMProvider):
+        provider_name = "fake_down"
+
+        def generate(self, messages, *, temperature=0.2, json_mode=False, thinking_budget=None):
+            raise AuthenticationError("provider down")
+
+    SessionCls, _ = _make_seeded_db(tmp_path)
+    with SessionCls() as db:
+        # Drill (b): All LLM providers down -> grievance saved, ai_status=PENDING, retry succeeds
+        g_llm = Grievance(
+            grievance_code="GRV-DRILL-LLM",
+            complaint_text="Deep potholes on Bhokar main road.",
+            language="en",
+            status="SUBMITTED",
+            ai_status="PENDING",
+        )
+        db.add(g_llm)
+        db.commit()
+        db.refresh(g_llm)
+
+        down_mgr = LLMManager(providers=[AlwaysFailProvider("m1")], max_retries=0, cache_enabled=False, cache_dir=tmp_path)
+        res_down = run_grievance_pipeline(
+            db,
+            g_llm,
+            run_intake_in_pipeline=True,
+            llm_manager=down_mgr,
+            embedding_model="sentence-transformers/all-MiniLM-L6-v2",
+            dev_english_only=True,
+            enable_langfuse=False,
+        )
+        db.refresh(g_llm)
+        assert g_llm.ai_status == "PENDING"
+        assert g_llm.status == "SUBMITTED"
+        assert res_down.get("retryable") is True
+
+        # Retry with a working provider succeeds
+        good_provider = CaptureThinkingProvider(
+            {
+                "language": "en",
+                "category_id": "C001",
+                "category": "Roads and Infrastructure",
+                "subcategory": "Potholes / damaged roads",
+                "description": "Deep potholes on Bhokar main road.",
+                "broad_location_taluka": "Bhokar",
+                "broad_location_locality": "Bhokar Town",
+                "urgency": "HIGH",
+                "affected_population": "LOCALITY",
+                "sentiment": "FRUSTRATED",
+                "missing_details": [],
+                "confidence": 0.92,
+                "ready_for_confirmation": True,
+                "reply": "Confirm submission?",
+            }
+        )
+        good_mgr = LLMManager(providers=[good_provider], max_retries=0, cache_enabled=False, cache_dir=tmp_path)
+        res_retry = run_grievance_pipeline(
+            db,
+            g_llm,
+            run_intake_in_pipeline=True,
+            llm_manager=good_mgr,
+            embedding_model="sentence-transformers/all-MiniLM-L6-v2",
+            dev_english_only=True,
+            enable_langfuse=False,
+        )
+        db.refresh(g_llm)
+        assert g_llm.ai_status == "COMPLETED"
+        assert res_retry["status"] == "RESOLUTION_SUBMITTED"
+
+        # Drill (c): Embedding failure -> grievance saved, RAG & Duplicate marked failed (not faked), routed to HUMAN_REVIEW
+        g_emb = Grievance(
+            grievance_code="GRV-DRILL-EMB",
+            complaint_text="Streetlights broken near Ardhapur bus stand.",
+            language="en",
+            category_id="C009",
+            broad_location_taluka="Ardhapur",
+            status="SUBMITTED",
+            confidence=0.95,
+            ai_status="PENDING",
+        )
+        db.add(g_emb)
+        db.commit()
+        db.refresh(g_emb)
+
+        res_emb = run_grievance_pipeline(
+            db,
+            g_emb,
+            embedding_model="gemini:nonexistent-broken-model-xyz",
+            enable_langfuse=False,
+        )
+        db.refresh(g_emb)
+        assert res_emb["rag_embedding_failed"] is True
+        assert res_emb["duplicate_embedding_failed"] is True
+        assert res_emb["policy_decision"] == "HUMAN_REVIEW"
+        assert res_emb["policy_rule"] == "POLICY_EMBEDDING_FAILED_HUMAN_REVIEW"
+        assert g_emb.status not in {"RESOLUTION_SUBMITTED", "RESOLVED", "CLOSED"}
+
 
 
