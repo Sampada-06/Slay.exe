@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import {
   api,
+  apiUrl,
   type AgentEvent,
   type ChatMessage,
   type GrievanceItem,
@@ -298,7 +299,7 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
     eventSourceRef.current?.close();
     setSseEvents([]);
     setActiveCode(code);
-    const es = new EventSource(`/api/grievances/${encodeURIComponent(code)}/events`);
+    const es = new EventSource(apiUrl(`/api/grievances/${encodeURIComponent(code)}/events`));
     const handler = (ev: MessageEvent) => {
       try {
         const parsed = JSON.parse(ev.data) as AgentEvent;

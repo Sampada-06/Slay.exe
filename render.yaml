@@ -1,0 +1,46 @@
+services:
+  - type: web
+    name: complain-solver-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r backend/requirements.render.txt
+    startCommand: >-
+      python scripts/import_data.py &&
+      python scripts/build_vector_store.py &&
+      uvicorn backend.app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: PYTHON_VERSION
+        value: "3.11.9"
+      - key: EMBEDDING_MODEL
+        value: gemini:gemini-embedding-001
+      - key: LLM_PRIMARY
+        value: gemini:gemini-2.5-flash
+      - key: LLM_SECONDARY
+        value: groq:openai/gpt-oss-20b
+      - key: LLM_CACHE
+        value: "1"
+      - key: LANGFUSE_HOST
+        value: https://cloud.langfuse.com
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: CORS_ORIGINS
+        sync: false
+      - key: SEED_CITIZEN_PASSWORD
+        sync: false
+      - key: SEED_OFFICER_PASSWORD
+        sync: false
+      - key: SEED_ADMIN_PASSWORD
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: LANGFUSE_PUBLIC_KEY
+        sync: false
+      - key: LANGFUSE_SECRET_KEY
+        sync: false

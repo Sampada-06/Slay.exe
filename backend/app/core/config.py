@@ -49,6 +49,13 @@ class Settings(BaseSettings):
     # Webhooks
     webhook_url: str = "http://localhost:8000/api/webhooks/mock-receiver"
 
+    # CORS (comma-separated origins, e.g. https://your-app.vercel.app)
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [o.strip().rstrip("/") for o in self.cors_origins.split(",") if o.strip()]
+
     @property
     def is_dev(self) -> bool:
         return self.app_env.lower() in {"dev", "development", "local"}

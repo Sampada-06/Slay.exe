@@ -228,6 +228,11 @@ export interface AdminAiMonitoring {
 }
 
 const TOKEN_KEY = "complain_solver_jwt";
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/+$/, "");
+
+export function apiUrl(path: string): string {
+  return `${API_BASE}${path}`;
+}
 
 export function getStoredToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
@@ -250,7 +255,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
-  const resp = await fetch(path, { ...options, headers });
+  const resp = await fetch(apiUrl(path), { ...options, headers });
   if (!resp.ok) {
     const errBody = await resp.json().catch(() => ({ detail: resp.statusText }));
     const detail =
