@@ -1746,12 +1746,12 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                   </div>
                 )}
 
-                <div className="space-y-1.5 rounded-xl bg-slate-50/70 p-3.5">
+                <div className="space-y-1.5 rounded-2xl bg-slate-50/70 p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="font-semibold text-slate-900">AI Summary (Estimate)</p>
+                    <p className="text-xs font-semibold text-slate-900">Summary</p>
                     {detail.grievance.sentiment && (
-                      <Badge variant="outline" className="text-[10px]">
-                        Sentiment: {detail.grievance.sentiment}
+                      <Badge variant="outline" className="text-[10px] capitalize">
+                        {detail.grievance.sentiment.toLowerCase()}
                       </Badge>
                     )}
                   </div>
@@ -1759,43 +1759,57 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                     {detail.grievance.ai_summary || detail.grievance.complaint_text}
                   </p>
                   <p className="pt-1 text-[11px] text-slate-500">
-                    Original: {detail.grievance.complaint_text}
+                    Citizen wrote: {detail.grievance.complaint_text}
                   </p>
                 </div>
 
-                {detail.grievance.policy_rule && (
-                  <div className="space-y-1.5 rounded-xl bg-slate-50/70 p-3.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-slate-900">
-                      <span className="inline-flex items-center gap-1.5">
-                        <ShieldCheck className="h-4 w-4 text-indigo-700" />
-                        Policy Gate ({detail.grievance.policy_decision})
-                      </span>
-                      <Badge variant="outline" className="font-mono text-[10px]">
-                        {detail.grievance.policy_version || "V1"} · SLA {detail.grievance.sla_days ?? "—"}d
-                      </Badge>
-                    </div>
-                    <p className="break-words text-slate-700">{detail.grievance.policy_rule}</p>
-                    {detail.grievance.sla_deadline && (
-                      <p className="text-[11px] text-slate-500">
-                        Deadline: {formatShortTime(detail.grievance.sla_deadline)} (counted from original submission)
-                      </p>
-                    )}
-                    {Object.keys(detail.grievance.extra_fields || {}).length > 0 && (
-                      <div className="pt-1 text-[11px] text-teal-900">
-                        {Object.entries(detail.grievance.extra_fields || {}).map(([k, v]) => (
-                          <p key={k}>
-                            <span className="font-semibold">{k.replace(/_/g, " ")}:</span> {v}
-                          </p>
-                        ))}
+                {detail.grievance.policy_rule && (() => {
+                  const isAutoEligible = detail.grievance.policy_decision === "AUTO_RESOLVE_ELIGIBLE";
+                  return (
+                    <div className="space-y-2 rounded-2xl bg-slate-50/70 p-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+                          <ShieldCheck className={`h-4 w-4 ${isAutoEligible ? "text-emerald-600" : "text-amber-600"}`} />
+                          Safety & Rules
+                        </span>
+                        <Badge variant={isAutoEligible ? "success" : "warning"}>
+                          {isAutoEligible ? "Can auto-draft" : "Human review only"}
+                        </Badge>
                       </div>
-                    )}
-                    {(detail.grievance.missing_schema_fields || []).length > 0 && (
-                      <p className="text-[11px] font-medium text-amber-800">
-                        Awaiting citizen detail: {(detail.grievance.missing_schema_fields || []).join(", ")}
+                      <p className="text-xs leading-relaxed text-slate-700">
+                        {getHandlingStatus(detail.grievance).reason}
                       </p>
-                    )}
-                  </div>
-                )}
+                      {detail.grievance.sla_deadline && (
+                        <p className="text-[11px] text-slate-500">
+                          Target deadline: <span className="font-medium text-slate-700">{formatShortTime(detail.grievance.sla_deadline)}</span>
+                          {detail.grievance.sla_days ? ` (${detail.grievance.sla_days}-day limit)` : ""}
+                        </p>
+                      )}
+                      {Object.keys(detail.grievance.extra_fields || {}).length > 0 && (
+                        <div className="pt-1 text-[11px] text-teal-900">
+                          {Object.entries(detail.grievance.extra_fields || {}).map(([k, v]) => (
+                            <p key={k}>
+                              <span className="font-semibold capitalize">{k.replace(/_/g, " ")}:</span> {v}
+                            </p>
+                          ))}
+                        </div>
+                      )}
+                      {(detail.grievance.missing_schema_fields || []).length > 0 && (
+                        <p className="text-[11px] font-medium text-amber-800">
+                          Waiting for citizen detail: {(detail.grievance.missing_schema_fields || []).join(", ")}
+                        </p>
+                      )}
+                      <details className="pt-1">
+                        <summary className="cursor-pointer text-[11px] font-medium text-slate-400 hover:text-slate-600">
+                          Show technical rule
+                        </summary>
+                        <p className="mt-1 break-words rounded-lg bg-white p-2 font-mono text-[10px] text-slate-600 ring-1 ring-slate-200/70">
+                          {detail.grievance.policy_rule}
+                        </p>
+                      </details>
+                    </div>
+                  );
+                })()}
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div className="space-y-2 rounded-xl bg-slate-50/70 p-3">
@@ -1852,34 +1866,67 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                     )}
                   </div>
 
-                  <div className="space-y-1 rounded-xl bg-amber-50/60 p-3">
-                    <div className="flex items-center justify-between gap-1 font-semibold text-amber-950">
-                      <span className="inline-flex items-center gap-1.5">
-                        <Clock className="h-3.5 w-3.5 text-amber-700" />
-                        SLA Risk (Estimate)
-                      </span>
-                      <Badge variant={detail.grievance.needs_human_intervention ? "destructive" : "outline"} className="text-[10px]">
-                        L{detail.grievance.escalation_level ?? 0} · {detail.grievance.current_owner_role || "DUTY_OFFICER"}
-                      </Badge>
-                    </div>
-                    <p className="break-words text-amber-900">
-                      {detail.grievance.breach_risk_reason || "No SLA estimate available."}
-                    </p>
-                    {detail.grievance.needs_human_intervention && (
-                      <p className="pt-1 text-[11px] font-bold text-red-700">
-                        Senior officer deadline missed — flagged for immediate human intervention!
-                      </p>
-                    )}
-                    {(detail.grievance.escalation_deadline_history || []).length > 0 && (
-                      <div className="mt-2 space-y-1 border-t border-amber-200/70 pt-2 text-[11px]">
-                        <p className="font-semibold text-amber-950">Escalation Timeline (same ID):</p>
-                        {(detail.grievance.escalation_deadline_history || []).map((ev, i) => (
-                          <p key={`${ev.trigger_key}-${i}`} className="text-amber-900">
-                            L{ev.from_level} ({ev.from_owner_role}) → L{ev.to_level} ({ev.to_owner_role}) · {ev.reason}
-                          </p>
-                        ))}
-                      </div>
-                    )}
+                  <div className="space-y-2 rounded-2xl bg-amber-50/60 p-3.5">
+                    {(() => {
+                      const roleLabel = (r: string | null | undefined) => {
+                        const map: Record<string, string> = {
+                          DUTY_OFFICER: "Duty Officer",
+                          SUPERVISOR: "Supervisor",
+                          SENIOR_OFFICER: "Senior Officer",
+                          HUMAN_INTERVENTION: "Immediate Review",
+                        };
+                        return map[r || "DUTY_OFFICER"] || (r || "Duty Officer");
+                      };
+                      const riskScore = detail.grievance.breach_risk_score;
+                      const riskText =
+                        riskScore === null
+                          ? "Not calculated yet"
+                          : riskScore >= 0.7
+                          ? `High risk (${Math.round(riskScore * 100)}%)`
+                          : riskScore >= 0.45
+                          ? `Medium risk (${Math.round(riskScore * 100)}%)`
+                          : `Low risk (${Math.round(riskScore * 100)}%)`;
+
+                      return (
+                        <>
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-950">
+                              <Clock className="h-3.5 w-3.5 text-amber-700" />
+                              Deadline Risk
+                            </span>
+                            <Badge variant={detail.grievance.needs_human_intervention ? "destructive" : "outline"} className="text-[10px]">
+                              {roleLabel(detail.grievance.current_owner_role)}
+                            </Badge>
+                          </div>
+                          <p className="text-xs font-semibold text-amber-950">{riskText}</p>
+                          {detail.grievance.needs_human_intervention && (
+                            <p className="text-[11px] font-semibold text-red-700">
+                              Missed senior deadline — needs immediate attention.
+                            </p>
+                          )}
+                          {(detail.grievance.escalation_deadline_history || []).length > 0 && (
+                            <div className="space-y-1 border-t border-amber-200/70 pt-2 text-[11px] text-amber-900">
+                              <p className="font-semibold text-amber-950">Escalation history</p>
+                              {(detail.grievance.escalation_deadline_history || []).map((ev, i) => (
+                                <p key={`${ev.trigger_key}-${i}`}>
+                                  {roleLabel(ev.from_owner_role)} → {roleLabel(ev.to_owner_role)} · {ev.reason}
+                                </p>
+                              ))}
+                            </div>
+                          )}
+                          {detail.grievance.breach_risk_reason && (
+                            <details>
+                              <summary className="cursor-pointer text-[11px] font-medium text-amber-800/70 hover:text-amber-950">
+                                Why this estimate?
+                              </summary>
+                              <p className="mt-1 text-[11px] text-amber-900">
+                                {detail.grievance.breach_risk_reason}
+                              </p>
+                            </details>
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
                 </div>
 
