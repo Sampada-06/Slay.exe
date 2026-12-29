@@ -101,6 +101,7 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
   const [reason, setReason] = useState("");
   const [resolutionText, setResolutionText] = useState("");
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
+  const [showManualAction, setShowManualAction] = useState(false);
 
   async function loadCore() {
     setLoading(true);
@@ -153,6 +154,12 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
       setDetail(d);
       const options = TRANSITION_OPTIONS[d.grievance.status] || [];
       setNextStatus(options[0] || "IN_PROGRESS");
+      // Option A: collapse manual form for Admin (Supervisor Override) and for routine RESOLUTION_SUBMITTED cases.
+      const isRoutineAutoResolved =
+        d.grievance.status === "RESOLUTION_SUBMITTED" &&
+        !d.grievance.sensitive &&
+        !d.grievance.identity_hiding;
+      setShowManualAction(!isAdmin && !isRoutineAutoResolved);
     } catch (err) {
       console.error("Detail load error:", err);
       setToast({ kind: "error", text: "Could not load grievance details." });
@@ -1126,48 +1133,87 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                   </div>
                 </div>
 
-                {(TRANSITION_OPTIONS[detail.grievance.status] || []).length > 0 && (
-                  <form
-                    onSubmit={handleStatusUpdate}
-                    className="space-y-2.5 rounded-xl bg-indigo-50/40 p-3.5 ring-1 ring-indigo-100"
-                  >
-                    <p className="font-semibold text-slate-900">{t(lang, "officerAction")}</p>
-                    <select
-                      value={nextStatus}
-                      onChange={(e) => setNextStatus(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900 focus:border-indigo-600 focus:outline-none"
-                    >
-                      {(TRANSITION_OPTIONS[detail.grievance.status] || []).map((st) => (
-                        <option key={st} value={st}>
-                          Move to {st}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="text"
-                      value={reason}
-                      onChange={(e) => setReason(e.target.value)}
-                      placeholder="Officer reason (logged in audit trail)"
-                      required
-                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900 focus:border-indigo-600 focus:outline-none"
-                    />
-                    <input
-                      type="text"
-                      value={resolutionText}
-                      onChange={(e) => setResolutionText(e.target.value)}
-                      placeholder="Resolution note for citizen (optional)"
-                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900 focus:border-indigo-600 focus:outline-none"
-                    />
-                    <Button
-                      type="submit"
-                      size="sm"
-                      className="h-9 w-full rounded-lg bg-indigo-800 text-xs font-semibold text-white hover:bg-indigo-900"
-                    >
-                      {t(lang, "applyUpdate")}
-                    </Button>
-                    {updateMsg && <p className="font-medium text-emerald-700">{updateMsg}</p>}
-                  </form>
-                )}
+                {(TRANSITION_OPTIONS[detail.grievance.status] || []).length > 0 && (() => {
+                  const isRoutineAutoResolved =
+                    detail.grievance.status === "RESOLUTION_SUBMITTED" &&
+                    !detail.grievance.sensitive &&
+                    !detail.grievance.identity_hiding;
+                  const heading = isAdmin ? "Supervisor Override (Validated Transition)" : t(lang, "officerAction");
+                  const toggleLabel = isAdmin ? "Supervisor Override" : "Escalate / Override";
+
+                  return (
+                    <div className="space-y-2.5">
+                      {isRoutineAutoResolved && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-emerald-50/80 px-3.5 py-2.5 text-emerald-900 ring-1 ring-emerald-200/70">
+                          <span className="inline-flex items-center gap-1.5 font-medium">
+                            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                            Handled automatically by AI — awaiting citizen confirmation. No manual action needed.
+                          </span>
+                        </div>
+                      )}
+
+                      {(isAdmin || isRoutineAutoResolved) && (
+                        <button
+                          type="button"
+                          onClick={() => setShowManualAction((v) => !v)}
+                          className="flex w-full items-center justify-between rounded-xl bg-slate-100/80 px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-200/70"
+                        >
+                          <span>{showManualAction ? `Hide ${toggleLabel}` : `Open ${toggleLabel}`}</span>
+                          <span className="text-[11px] font-normal text-slate-500">
+                            {isAdmin ? "Optional override" : "If issue needs escalation"}
+                          </span>
+                        </button>
+                      )}
+
+                      {showManualAction && (
+                        <form
+                          onSubmit={handleStatusUpdate}
+                          className="space-y-2.5 rounded-xl bg-indigo-50/40 p-3.5 ring-1 ring-indigo-100"
+                        >
+                          <p className="font-semibold text-slate-900">{heading}</p>
+                          <select
+                            value={nextStatus}
+                            onChange={(e) => setNextStatus(e.target.value)}
+                            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900 focus:border-indigo-600 focus:outline-none"
+                          >
+                            {(TRANSITION_OPTIONS[detail.grievance.status] || []).map((st) => (
+                              <option key={st} value={st}>
+                                Move to {st}
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            type="text"
+                            value={reason}
+                            onChange={(e) => setReason(e.target.value)}
+                            placeholder={
+                              isAdmin
+                                ? "Supervisor reason (logged in audit trail)"
+                                : "Officer reason (logged in audit trail)"
+                            }
+                            required
+                            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900 focus:border-indigo-600 focus:outline-none"
+                          />
+                          <input
+                            type="text"
+                            value={resolutionText}
+                            onChange={(e) => setResolutionText(e.target.value)}
+                            placeholder="Resolution note for citizen (optional)"
+                            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900 focus:border-indigo-600 focus:outline-none"
+                          />
+                          <Button
+                            type="submit"
+                            size="sm"
+                            className="h-9 w-full rounded-lg bg-indigo-800 text-xs font-semibold text-white hover:bg-indigo-900"
+                          >
+                            {t(lang, "applyUpdate")}
+                          </Button>
+                          {updateMsg && <p className="font-medium text-emerald-700">{updateMsg}</p>}
+                        </form>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 <div className="space-y-2">
                   <p className="font-semibold text-slate-900">{t(lang, "auditLogTitle")}</p>
