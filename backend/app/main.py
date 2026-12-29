@@ -17,6 +17,7 @@ from backend.app.api.auth import router as auth_router
 from backend.app.api.drafts import router as drafts_router
 from backend.app.api.grievances import router as grievances_router
 from backend.app.api.policies import router as policies_router
+from backend.app.api.tasks import router as tasks_router
 from backend.app.api.webhooks import router as webhooks_router
 from backend.app.core.config import get_settings
 from backend.app.db.session import SessionLocal, get_db, init_db
@@ -102,6 +103,7 @@ app.include_router(auth_router)
 app.include_router(drafts_router)
 app.include_router(grievances_router)
 app.include_router(policies_router)
+app.include_router(tasks_router)
 app.include_router(webhooks_router)
 
 

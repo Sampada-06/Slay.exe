@@ -105,6 +105,7 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
   } | null>(null);
   const [policyMsg, setPolicyMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [hotspots, setHotspots] = useState<Awaited<ReturnType<typeof api.getHotspots>> | null>(null);
+  const [linkedTasks, setLinkedTasks] = useState<Awaited<ReturnType<typeof api.listTasks>>>([]);
 
   const [filter, setFilter] = useState<"ALL" | "SENSITIVE" | "ESCALATED" | "REOPENED">("ALL");
   const [deptFilter, setDeptFilter] = useState<string>("");
@@ -196,8 +197,12 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
     setSelectedCode(code);
     setUpdateMsg(null);
     try {
-      const d = await api.getGrievanceDetail(code);
+      const [d, tks] = await Promise.all([
+        api.getGrievanceDetail(code),
+        api.listTasks(code).catch(() => []),
+      ]);
       setDetail(d);
+      setLinkedTasks(tks);
       const options = TRANSITION_OPTIONS[d.grievance.status] || [];
       setNextStatus(options[0] || "IN_PROGRESS");
       // Option A: collapse manual form for Admin (Supervisor Override) and for routine RESOLUTION_SUBMITTED cases.
@@ -1451,6 +1456,132 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                       </div>
                     )}
                   </div>
+                </div>
+
+                {/* Extension 03: Linked Department Tasks & Hand-off Loop Detector */}
+                <div className="space-y-2 rounded-xl bg-slate-50/70 p-3.5 ring-1 ring-slate-200/70">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-900">Linked Department Tasks ({linkedTasks.length})</span>
+                    {linkedTasks.length === 0 && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={async () => {
+                          try {
+                            await api.spawnBurstPipeTasks(detail.grievance.grievance_code);
+                            const tks = await api.listTasks(detail.grievance.grievance_code);
+                            setLinkedTasks(tks);
+                            setToast({ kind: "success", text: "Created 3 linked burst-pipe department tasks." });
+                          } catch {
+                            setToast({ kind: "error", text: "Could not create linked tasks." });
+                          }
+                        }}
+                        className="h-7 rounded-lg text-[11px]"
+                      >
+                        Spawn Burst-Pipe Tasks
+                      </Button>
+                    )}
+                  </div>
+                  {linkedTasks.length === 0 ? (
+                    <p className="text-[11px] text-slate-500">No multi-department sub-tasks yet.</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {linkedTasks.map((tk) => (
+                        <div
+                          key={tk.id}
+                          className={`rounded-lg p-2.5 text-[11px] ${
+                            tk.loop_stopped
+                              ? "bg-red-50 ring-1 ring-red-200"
+                              : tk.status === "COMPLETED"
+                              ? "bg-emerald-50/70"
+                              : tk.status === "BLOCKED"
+                              ? "bg-amber-50/70"
+                              : "bg-white ring-1 ring-slate-200/70"
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <span className="font-semibold text-slate-900">{tk.title}</span>
+                            <Badge
+                              variant={
+                                tk.loop_stopped
+                                  ? "destructive"
+                                  : tk.status === "COMPLETED"
+                                  ? "success"
+                                  : tk.status === "BLOCKED"
+                                  ? "warning"
+                                  : "info"
+                              }
+                            >
+                              {tk.loop_stopped
+                                ? `LOOP STOPPED → ${tk.escalated_owner}`
+                                : tk.status === "BLOCKED"
+                                ? "BLOCKED (Waiting)"
+                                : tk.status}
+                            </Badge>
+                          </div>
+                          <p className="mt-0.5 text-slate-600">
+                            {tk.owner_name} ({tk.department_id || "—"})
+                            {tk.blocking_task_title ? ` · Waiting on: ${tk.blocking_task_title}` : ""}
+                          </p>
+                          <div className="mt-1.5 flex flex-wrap gap-1.5">
+                            {tk.status !== "COMPLETED" && !tk.loop_stopped && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={tk.status === "BLOCKED"}
+                                onClick={async () => {
+                                  try {
+                                    const r = await api.updateTaskStatus(tk.id, "COMPLETED");
+                                    const tks = await api.listTasks(detail.grievance.grievance_code);
+                                    setLinkedTasks(tks);
+                                    setToast({
+                                      kind: "success",
+                                      text: r.unblocked_tasks?.length
+                                        ? `Task completed! Unblocked: ${r.unblocked_tasks.join(", ")}`
+                                        : "Task marked completed.",
+                                    });
+                                  } catch {
+                                    setToast({ kind: "error", text: "Task is blocked until prerequisite finishes." });
+                                  }
+                                }}
+                                className="h-6 rounded px-2 text-[10px]"
+                              >
+                                Complete
+                              </Button>
+                            )}
+                            {tk.status !== "COMPLETED" && !tk.loop_stopped && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={async () => {
+                                  const target = tk.department_id === "D001" ? "D002" : "D001";
+                                  try {
+                                    const r = await api.transferTask(tk.id, target, "Reassign unchanged task", false);
+                                    const tks = await api.listTasks(detail.grievance.grievance_code);
+                                    setLinkedTasks(tks);
+                                    setToast({
+                                      kind: r.status === "LOOP_DETECTED_STOPPED" ? "error" : "success",
+                                      text: r.message || `Transferred to ${target}`,
+                                    });
+                                  } catch {
+                                    setToast({ kind: "error", text: "Transfer failed." });
+                                  }
+                                }}
+                                className="h-6 rounded px-2 text-[10px]"
+                              >
+                                Transfer ({tk.department_id === "D001" ? "→ D002" : "→ D001"})
+                              </Button>
+                            )}
+                          </div>
+                          {tk.transfer_history.length > 0 && (
+                            <p className="mt-1 text-[10px] text-slate-500">
+                              Transfers: {tk.transfer_history.map((h) => `${h.from_dept}→${h.to_dept}`).join(" , ")}
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {(TRANSITION_OPTIONS[detail.grievance.status] || []).length > 0 && (() => {

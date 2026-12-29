@@ -720,6 +720,17 @@ def officer_update_status(
             detail="Access denied: grievance is assigned to another department",
         )
 
+    # Extension 03: Parent grievance must stay open until all required linked tasks are complete
+    if body.to_status in {"RESOLVED", "CLOSED"}:
+        from backend.app.api.tasks import has_incomplete_required_tasks
+
+        incomplete = has_incomplete_required_tasks(db, g.id)
+        if incomplete > 0:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Cannot mark {body.to_status}: {incomplete} required linked task(s) are still incomplete.",
+            )
+
     actor = f"user:{current_user.id}"
     try:
         transition_grievance_status(db, g, body.to_status, actor=actor, reason=body.reason)

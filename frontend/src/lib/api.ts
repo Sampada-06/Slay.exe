@@ -528,6 +528,56 @@ export const api = {
       }>;
     }>("/api/admin/hotspots");
   },
+  listTasks(code: string) {
+    return request<
+      Array<{
+        id: number;
+        title: string;
+        department_id: string | null;
+        department_name: string | null;
+        owner_name: string;
+        deadline: string | null;
+        status: string;
+        blocking_task_title: string | null;
+        can_start_now: boolean;
+        required: boolean;
+        loop_stopped: boolean;
+        escalated_owner: string | null;
+        transfer_history: Array<{
+          from_dept: string;
+          to_dept: string;
+          reason: string;
+          progress_made: boolean;
+          loop_detected?: boolean;
+        }>;
+      }>
+    >(`/api/grievances/${encodeURIComponent(code)}/tasks`);
+  },
+  spawnBurstPipeTasks(code: string) {
+    return request<{ created: number }>(`/api/grievances/${encodeURIComponent(code)}/tasks`, {
+      method: "POST",
+      body: JSON.stringify({ preset: "burst_pipe" }),
+    });
+  },
+  updateTaskStatus(taskId: number, status: "READY" | "IN_PROGRESS" | "COMPLETED") {
+    return request<{ unblocked_tasks?: string[] }>(`/api/tasks/${taskId}/status`, {
+      method: "PATCH",
+      body: JSON.stringify({ status }),
+    });
+  },
+  transferTask(taskId: number, toDepartmentId: string, reason: string, progressMade = false) {
+    return request<{ status: string; escalated_owner?: string; message?: string }>(
+      `/api/tasks/${taskId}/transfer`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          to_department_id: toDepartmentId,
+          reason,
+          progress_made: progressMade,
+        }),
+      }
+    );
+  },
   retryGrievanceAi(code: string) {
     return request<{ grievance: GrievanceItem; pipeline: Record<string, unknown> }>(
       `/api/grievances/${encodeURIComponent(code)}/retry-ai`,

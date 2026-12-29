@@ -187,6 +187,8 @@ class Grievance(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )
+
+
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
@@ -378,3 +380,28 @@ class SavedDraft(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )
+
+
+class GrievanceTask(Base):
+    """Extension 03: Linked multi-department sub-tasks with dependencies & hand-off loop detection."""
+
+    __tablename__ = "grievance_tasks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    grievance_id: Mapped[int] = mapped_column(Integer, ForeignKey("grievances.id"), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    department_id: Mapped[str | None] = mapped_column(
+        String(20), ForeignKey("departments.department_id"), nullable=True
+    )
+    owner_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="READY", nullable=False)  # READY, BLOCKED, IN_PROGRESS, COMPLETED, LOOP_ESCALATED
+    depends_on_task_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("grievance_tasks.id"), nullable=True
+    )
+    required: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    transfer_history_json: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
+    loop_stopped: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    escalated_owner: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
