@@ -175,6 +175,22 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
   const [disputeTarget, setDisputeTarget] = useState<string | null>(null);
   const [disputeReason, setDisputeReason] = useState("");
   const [missingFieldDrafts, setMissingFieldDrafts] = useState<Record<string, Record<string, string>>>({});
+  const [savedServerDraft, setSavedServerDraft] = useState<{
+    id: number;
+    messages: ChatMessage[];
+    draft: IntakeDraft | null;
+    urgency: string;
+    reminder_count: number;
+  } | null>(null);
+  const [pendingOfflinePayload, setPendingOfflinePayload] = useState<Record<string, unknown> | null>(() => {
+    try {
+      const raw = localStorage.getItem("complain_solver_pending_submission");
+      return raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [isOffline, setIsOffline] = useState(typeof navigator !== "undefined" ? !navigator.onLine : false);
   const [expandedCodes, setExpandedCodes] = useState<Record<string, boolean>>({});
   const [showCompleted, setShowCompleted] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -230,9 +246,87 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
     }
   }
 
+  async function handleSaveDraftLater() {
+    try {
+      await api.saveCurrentDraft(messages, draft, draft?.urgency || "MEDIUM");
+      setToast({ kind: "success", text: "Draft saved! You can safely close this tab and resume anytime." });
+      const res = await api.getCurrentDraft();
+      setSavedServerDraft(res.draft);
+    } catch (err) {
+      console.error("Save draft error:", err);
+      setToast({ kind: "error", text: "Could not save draft right now." });
+    }
+  }
+
+  function handleResumeSavedDraft() {
+    if (!savedServerDraft) return;
+    if (savedServerDraft.messages?.length) {
+      setMessages(savedServerDraft.messages);
+    }
+    if (savedServerDraft.draft) {
+      setDraft(savedServerDraft.draft);
+    }
+    setToast({ kind: "success", text: "Resumed your saved draft." });
+  }
+
+  async function handleDiscardSavedDraft() {
+    try {
+      await api.discardCurrentDraft();
+      setSavedServerDraft(null);
+      setToast({ kind: "success", text: "Saved draft discarded." });
+    } catch (err) {
+      console.error("Discard draft error:", err);
+    }
+  }
+
+  async function retryPendingOfflineSubmission(payloadOverride?: Record<string, unknown>) {
+    const payload = payloadOverride || pendingOfflinePayload;
+    if (!payload) return;
+    try {
+      const created = await api.createGrievance(payload as Parameters<typeof api.createGrievance>[0]);
+      localStorage.removeItem("complain_solver_pending_submission");
+      setPendingOfflinePayload(null);
+      const code = created.grievance.grievance_code;
+      setToast({
+        kind: "success",
+        text: created.idempotent_replay
+          ? `Reconnected: already submitted as ${code} (no duplicate created).`
+          : `Reconnected and submitted ${code}!`,
+      });
+      await api.discardCurrentDraft().catch(() => {});
+      setSavedServerDraft(null);
+      subscribeToSse(code);
+      await refreshMyGrievances();
+    } catch (err) {
+      console.error("Offline retry failed:", err);
+      setToast({ kind: "error", text: "Still offline — submission kept safely queued for retry." });
+    }
+  }
+
   useEffect(() => {
     refreshMyGrievances();
+    api
+      .getCurrentDraft()
+      .then((res) => setSavedServerDraft(res.draft))
+      .catch(() => {});
+
+    const onOnline = () => {
+      setIsOffline(false);
+      const raw = localStorage.getItem("complain_solver_pending_submission");
+      if (raw) {
+        try {
+          retryPendingOfflineSubmission(JSON.parse(raw) as Record<string, unknown>);
+        } catch {
+          // ignore corrupt localStorage
+        }
+      }
+    };
+    const onOffline = () => setIsOffline(true);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
     return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
       eventSourceRef.current?.close();
       recognitionRef.current?.stop();
     };
@@ -345,27 +439,51 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
     if (!draft || submitting) return;
     setSubmitting(true);
     setChatError(null);
-    try {
-      const userComplaint = messages
-        .filter((m) => m.role === "user")
-        .map((m) => m.content)
-        .join(" ");
-      const created = await api.createGrievance({
-        complaint_text: userComplaint || draft.description,
-        language: draft.language,
-        category_id: draft.category_id,
-        broad_location_taluka: draft.broad_location_taluka,
-        broad_location_locality: draft.broad_location_locality,
-        urgency: draft.urgency,
-        affected_population: draft.affected_population,
-        sentiment: draft.sentiment,
-        ai_summary: draft.description,
-        confidence: draft.confidence,
-        confirmed: true,
-        run_async: false,
+    const userComplaint = messages
+      .filter((m) => m.role === "user")
+      .map((m) => m.content)
+      .join(" ");
+    const reqId =
+      typeof crypto !== "undefined" && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `req-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const payload = {
+      complaint_text: userComplaint || draft.description,
+      language: draft.language,
+      category_id: draft.category_id,
+      broad_location_taluka: draft.broad_location_taluka,
+      broad_location_locality: draft.broad_location_locality,
+      urgency: draft.urgency,
+      affected_population: draft.affected_population,
+      sentiment: draft.sentiment,
+      ai_summary: draft.description,
+      confidence: draft.confidence,
+      confirmed: true,
+      run_async: false,
+      client_request_id: reqId,
+    };
+
+    if (!navigator.onLine) {
+      localStorage.setItem("complain_solver_pending_submission", JSON.stringify(payload));
+      setPendingOfflinePayload(payload);
+      setToast({
+        kind: "error",
+        text: "Offline — complaint saved locally with an idempotency ID. It will submit once reconnected.",
       });
+      setSubmitting(false);
+      return;
+    }
+
+    try {
+      const created = await api.createGrievance(payload);
+      localStorage.removeItem("complain_solver_pending_submission");
+      setPendingOfflinePayload(null);
+      await api.discardCurrentDraft().catch(() => {});
+      setSavedServerDraft(null);
       const code = created.grievance.grievance_code;
-      const msg = `Submitted ${code} — ${created.grievance.status} (${created.grievance.review_status_label})`;
+      const msg = created.idempotent_replay
+        ? `Already submitted as ${code} (no duplicate created).`
+        : `Submitted ${code} — ${created.grievance.status} (${created.grievance.review_status_label})`;
       setToast({ kind: "success", text: msg });
       subscribeToSse(code);
       setDraft(null);
@@ -373,7 +491,11 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
       await refreshMyGrievances();
     } catch (err) {
       console.error("Submission error:", err);
-      const friendly = t(lang, "assistantBusy");
+      // Queue locally with same client_request_id so retrying never creates a duplicate!
+      localStorage.setItem("complain_solver_pending_submission", JSON.stringify(payload));
+      setPendingOfflinePayload(payload);
+      const friendly =
+        "Connection dropped — your submission is safely queued and will retry cleanly with no duplicates.";
       setChatError(friendly);
       setToast({ kind: "error", text: friendly });
     } finally {
@@ -597,14 +719,59 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
           </CardHeader>
           <CardContent className="space-y-3.5 text-xs">
             {!draft ? (
-              <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 py-6 text-center">
-                <FileText className="mb-2 h-7 w-7 text-slate-400" />
-                <p className="text-xs font-medium text-slate-600">
-                  Start chatting or tap a suggestion to build your structured grievance draft.
-                </p>
+              <div className="space-y-3">
+                {pendingOfflinePayload && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-50 p-3 text-amber-950 ring-1 ring-amber-200">
+                    <span className="font-medium">
+                      {isOffline ? "Offline — submission queued locally." : "Pending submission ready to retry (no duplicates)."}
+                    </span>
+                    <Button
+                      size="sm"
+                      onClick={() => retryPendingOfflineSubmission()}
+                      className="h-7 rounded-lg bg-amber-700 text-[11px] text-white hover:bg-amber-800"
+                    >
+                      Retry Submit
+                    </Button>
+                  </div>
+                )}
+                {savedServerDraft && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-indigo-50/70 p-3 text-indigo-950 ring-1 ring-indigo-200">
+                    <span className="font-medium">
+                      Unfinished draft saved ({savedServerDraft.urgency})
+                    </span>
+                    <div className="flex gap-1.5">
+                      <Button size="sm" onClick={handleResumeSavedDraft} className="h-7 rounded-lg bg-indigo-800 text-[11px] text-white">
+                        Resume
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={handleDiscardSavedDraft} className="h-7 rounded-lg text-[11px]">
+                        Discard
+                      </Button>
+                    </div>
+                  </div>
+                )}
+                <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 py-6 text-center">
+                  <FileText className="mb-2 h-7 w-7 text-slate-400" />
+                  <p className="text-xs font-medium text-slate-600">
+                    Start chatting or tap a suggestion to build your structured grievance draft.
+                  </p>
+                </div>
               </div>
             ) : (
               <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] text-slate-500">
+                    {isOffline ? "Offline mode active" : "Need a break? Save and resume anytime."}
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={handleSaveDraftLater}
+                    className="h-7 rounded-lg text-[11px]"
+                  >
+                    Save Draft
+                  </Button>
+                </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge variant="default">
                     {draft.category_id ? `${draft.category_id} · ${draft.subcategory}` : "Unmatched (Human Review)"}

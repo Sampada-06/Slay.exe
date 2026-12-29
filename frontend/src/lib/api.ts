@@ -322,8 +322,13 @@ export const api = {
     confidence: number;
     confirmed: boolean;
     run_async?: boolean;
+    client_request_id?: string;
   }) {
-    return request<{ grievance: GrievanceItem; pipeline: Record<string, unknown> }>("/api/grievances", {
+    return request<{
+      grievance: GrievanceItem;
+      pipeline: Record<string, unknown>;
+      idempotent_replay?: boolean;
+    }>("/api/grievances", {
       method: "POST",
       body: JSON.stringify(payload),
     });
@@ -435,6 +440,36 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ fields }),
     });
+  },
+  getCurrentDraft() {
+    return request<{
+      draft: {
+        id: number;
+        messages: ChatMessage[];
+        draft: IntakeDraft | null;
+        urgency: string;
+        status: string;
+        reminder_count: number;
+        updated_at: string | null;
+      } | null;
+    }>("/api/drafts/current");
+  },
+  saveCurrentDraft(messages: ChatMessage[], draft: IntakeDraft | null, urgency = "MEDIUM") {
+    return request<{ draft: { id: number; status: string } }>("/api/drafts/current", {
+      method: "PUT",
+      body: JSON.stringify({ messages, draft, urgency }),
+    });
+  },
+  discardCurrentDraft() {
+    return request<{ discarded: number }>("/api/drafts/current", { method: "DELETE" });
+  },
+  runSilenceScan(silenceHours = 24.0) {
+    return request<{
+      reminded_grievance_count: number;
+      urgent_flagged_codes: string[];
+      reminded_draft_count: number;
+      note: string;
+    }>(`/api/admin/run-silence-scan?silence_hours=${silenceHours}`, { method: "POST" });
   },
   retryGrievanceAi(code: string) {
     return request<{ grievance: GrievanceItem; pipeline: Record<string, unknown> }>(

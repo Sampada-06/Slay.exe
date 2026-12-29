@@ -30,6 +30,9 @@ def _ensure_additive_columns(target_engine) -> None:
             ("policy_version", "VARCHAR(20) DEFAULT 'V1'"),
             ("extra_fields_json", json_type),
             ("missing_schema_fields_json", json_type),
+            ("client_request_id", "VARCHAR(100)"),
+            ("reminder_count", "INTEGER DEFAULT 0"),
+            ("last_citizen_reminder_at", "TIMESTAMP" if is_pg else "DATETIME"),
         ],
         "assignments": [
             ("idempotency_key", "VARCHAR(120)"),

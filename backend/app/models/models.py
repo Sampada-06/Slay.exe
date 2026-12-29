@@ -172,6 +172,11 @@ class Grievance(Base):
     extra_fields_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     missing_schema_fields_json: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
 
+    # Extension 05: Offline retry idempotency & silent-citizen reminders
+    client_request_id: Mapped[str | None] = mapped_column(String(100), unique=True, index=True, nullable=True)
+    reminder_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_citizen_reminder_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
@@ -345,3 +350,22 @@ class PolicyRuleOverride(Base):
     sla_days: Mapped[int] = mapped_column(Integer, nullable=False)
     version_applied: Mapped[str] = mapped_column(String(20), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class SavedDraft(Base):
+    """Extension 05: Persists unfinished citizen complaints so they can resume later."""
+
+    __tablename__ = "saved_drafts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    citizen_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    messages_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False)
+    draft_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    urgency: Mapped[str] = mapped_column(String(20), default="MEDIUM", nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="OPEN", nullable=False)  # OPEN, SUBMITTED, DISCARDED
+    reminder_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_reminder_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )

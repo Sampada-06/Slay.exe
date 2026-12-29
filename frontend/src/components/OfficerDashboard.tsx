@@ -237,6 +237,24 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
     loadAdminExtras();
   }, [activeNav, auditFilter, isAdmin]);
 
+  async function handleRunSilenceScan() {
+    if (!isAdmin) return;
+    setScanMsg(null);
+    try {
+      const res = await api.runSilenceScan(0.0);
+      const msg =
+        `Silent-citizen check: ${res.reminded_grievance_count} reminder(s), ` +
+        `${res.urgent_flagged_codes.length} urgent flagged for human review, ` +
+        `${res.reminded_draft_count} draft reminder(s). No cases auto-closed.`;
+      setScanMsg(msg);
+      setToast({ kind: "success", text: msg });
+      await loadCore();
+    } catch (err) {
+      console.error("Silence scan error:", err);
+      setToast({ kind: "error", text: "Silent-citizen check failed." });
+    }
+  }
+
   async function handleRunSlaScan() {
     if (!isAdmin) return;
     setScanMsg(null);
@@ -606,15 +624,26 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                 <TrendingUp className="h-4 w-4 text-teal-700" />
                 {t(lang, "bottlenecksTitle")}
               </CardTitle>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={handleRunSlaScan}
-                className="h-8 rounded-lg border-indigo-200 text-xs font-semibold text-indigo-800 hover:bg-indigo-50"
-              >
-                <Clock className="h-3.5 w-3.5" />
-                {t(lang, "runSlaScan")}
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={handleRunSilenceScan}
+                  className="h-8 rounded-lg border-teal-200 text-xs font-semibold text-teal-800 hover:bg-teal-50"
+                >
+                  <Bot className="h-3.5 w-3.5" />
+                  Run Silent-Citizen Check
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={handleRunSlaScan}
+                  className="h-8 rounded-lg border-indigo-200 text-xs font-semibold text-indigo-800 hover:bg-indigo-50"
+                >
+                  <Clock className="h-3.5 w-3.5" />
+                  {t(lang, "runSlaScan")}
+                </Button>
+              </div>
             </CardHeader>
             <CardContent className="space-y-3 text-xs">
               {scanMsg && (

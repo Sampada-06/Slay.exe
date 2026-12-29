@@ -93,6 +93,7 @@ class CreateGrievanceRequest(BaseModel):
     run_async: bool = False
     run_intake_in_pipeline: bool = False
     extra_fields: dict[str, str] | None = None
+    client_request_id: str | None = Field(default=None, max_length=100)
 
 
 class StatusUpdateRequest(BaseModel):
@@ -183,6 +184,10 @@ def _serialize_grievance(g: Grievance, db: Session) -> dict[str, Any]:
         "extra_fields": g.extra_fields_json or {},
         "missing_schema_fields": missing_keys,
         "missing_schema_prompts": missing_prompts,
+        "reminder_count": int(g.reminder_count or 0),
+        "last_citizen_reminder_at": (
+            g.last_citizen_reminder_at.isoformat() if g.last_citizen_reminder_at else None
+        ),
         "ai_status": g.ai_status,
         "sentiment": g.sentiment,
         "ai_summary": safe_ai_summary,
@@ -313,6 +318,21 @@ def create_grievance(
             detail="Explicit citizen confirmation (confirmed=true) is required before final submission.",
         )
 
+    # Extension 05: Strict idempotency on poor-connectivity retries (same client_request_id -> ONE grievance!)
+    clean_req_id = body.client_request_id.strip() if body.client_request_id else None
+    if clean_req_id:
+        existing_g = db.execute(
+            select(Grievance).where(Grievance.client_request_id == clean_req_id)
+        ).scalar_one_or_none()
+        if existing_g is not None:
+            if existing_g.citizen_id != current_user.id and current_user.role == "citizen":
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Duplicate client_request_id")
+            return {
+                "grievance": _serialize_grievance(existing_g, db),
+                "pipeline": {"status": "IDEMPOTENT_REPLAY", "grievance_code": existing_g.grievance_code},
+                "idempotent_replay": True,
+            }
+
     code = f"GRV-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
     active_pv = get_active_policy_version(db)
     clean_extra = {
@@ -345,6 +365,7 @@ def create_grievance(
         policy_version=active_pv.version,
         extra_fields_json=clean_extra or None,
         missing_schema_fields_json=missing_schema or None,
+        client_request_id=clean_req_id,
     )
     db.add(grievance)
     db.flush()
