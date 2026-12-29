@@ -68,6 +68,56 @@ function riskBadgeVariant(score: number | null) {
   return "success" as const;
 }
 
+function getHandlingStatus(g: GrievanceItem): {
+  mode: "AI_HANDLED" | "NEEDS_HUMAN" | "PENDING";
+  label: string;
+  reason: string;
+} {
+  if (g.sensitive || g.identity_hiding) {
+    return {
+      mode: "NEEDS_HUMAN",
+      label: "Needs Human",
+      reason: g.identity_hiding
+        ? "Identity-hiding case — never auto-resolved by AI."
+        : "Sensitive case — never auto-resolved or closed by AI.",
+    };
+  }
+  if (g.status === "DISPUTED" || g.status === "REOPENED") {
+    return {
+      mode: "NEEDS_HUMAN",
+      label: "Needs Human",
+      reason: "Citizen disputed the update — reopened for human review.",
+    };
+  }
+  if (g.policy_decision === "AUTO_RESOLVE_ELIGIBLE") {
+    return {
+      mode: "AI_HANDLED",
+      label: g.security_flagged ? "AI Handled (Guarded)" : "AI Handled",
+      reason: g.security_flagged
+        ? "Blocked an unauthorized instruction; routine complaint drafted by AI for citizen confirmation."
+        : "Routine, high-confidence case — AI matched past cases, routed it, and drafted an update for citizen confirmation.",
+    };
+  }
+  if (g.policy_decision === "HUMAN_REVIEW") {
+    const rule = g.policy_rule || "";
+    const reason = rule.includes("MISSING_LOCATION")
+      ? "Location (taluka) is missing — officer must confirm before routing."
+      : rule.includes("UNKNOWN_CATEGORY")
+      ? "Category is unclear — officer must classify this complaint."
+      : rule.includes("LOW_CONFIDENCE")
+      ? "AI confidence is below threshold — held for officer verification."
+      : rule.includes("EMBEDDING_FAILED")
+      ? "Similarity search was temporarily unavailable — held safely for human review."
+      : "Flagged by policy rules for human officer review.";
+    return { mode: "NEEDS_HUMAN", label: "Needs Human", reason };
+  }
+  return {
+    mode: "PENDING",
+    label: "Pending",
+    reason: "Waiting for pipeline or manual triage.",
+  };
+}
+
 function formatShortTime(iso: string | null): string {
   if (!iso) return "—";
   try {
@@ -524,26 +574,38 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                       </td>
                     )}
                     <td className="px-4 py-3.5 align-top">
-                      <div className="flex flex-col items-start gap-1">
-                        <Badge variant={statusBadgeVariant(g.status)}>{g.status}</Badge>
-                        {g.sensitive && (
-                          <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-red-700">
-                            <ShieldAlert className="h-3 w-3" />
-                            Human review
-                          </span>
-                        )}
-                        {g.security_flagged && (
-                          <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-orange-700">
-                            <ShieldAlert className="h-3 w-3" />
-                            Injection blocked
-                          </span>
-                        )}
-                        {g.sentiment && (
-                          <span className="text-[10px] font-medium text-slate-500">
-                            Sentiment: {g.sentiment}
-                          </span>
-                        )}
-                      </div>
+                      {(() => {
+                        const handling = getHandlingStatus(g);
+                        return (
+                          <div className="flex flex-col items-start gap-1">
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                handling.mode === "AI_HANDLED"
+                                  ? "bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200"
+                                  : handling.mode === "NEEDS_HUMAN"
+                                  ? "bg-amber-50 text-amber-900 ring-1 ring-amber-200"
+                                  : "bg-slate-100 text-slate-600"
+                              }`}
+                            >
+                              {handling.mode === "AI_HANDLED" ? (
+                                <Bot className="h-3 w-3" />
+                              ) : handling.mode === "NEEDS_HUMAN" ? (
+                                <ShieldAlert className="h-3 w-3" />
+                              ) : (
+                                <Clock className="h-3 w-3" />
+                              )}
+                              {handling.label}
+                            </span>
+                            <Badge variant={statusBadgeVariant(g.status)}>{g.status}</Badge>
+                            {g.security_flagged && (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-orange-700">
+                                <ShieldAlert className="h-3 w-3" />
+                                Injection blocked
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </td>
                     <td className="px-4 py-3.5 align-top">
                       <Badge variant="neutral">
@@ -747,7 +809,30 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                         {g.broad_location_taluka || "Unknown taluka"}
                       </p>
                     </div>
-                    <Badge variant={statusBadgeVariant(g.status)}>{g.status}</Badge>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {(() => {
+                        const handling = getHandlingStatus(g);
+                        return (
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                              handling.mode === "AI_HANDLED"
+                                ? "bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200"
+                                : handling.mode === "NEEDS_HUMAN"
+                                ? "bg-amber-50 text-amber-900 ring-1 ring-amber-200"
+                                : "bg-slate-100 text-slate-600"
+                            }`}
+                          >
+                            {handling.mode === "AI_HANDLED" ? (
+                              <Bot className="h-3 w-3" />
+                            ) : (
+                              <ShieldAlert className="h-3 w-3" />
+                            )}
+                            {handling.label}
+                          </span>
+                        );
+                      })()}
+                      <Badge variant={statusBadgeVariant(g.status)}>{g.status}</Badge>
+                    </div>
                   </div>
                 ))
               )}
@@ -1241,8 +1326,9 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                   </div>
                 )}
 
-                {/* 7-Agent Pipeline Execution Summary */}
+                {/* Plain-English AI Decision Banner + 7-Step Vertical Timeline */}
                 {(() => {
+                  const handling = getHandlingStatus(detail.grievance);
                   const decisionAudit = [...detail.audit_logs]
                     .reverse()
                     .find((a) => a.actor === "AI_SYSTEM" && a.action.startsWith("pipeline_decision:"));
@@ -1258,94 +1344,178 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                   const webhookNotif = notifs.find((n) => n.channel === "webhook");
                   const msgNotif = notifs.find((n) => n.channel !== "webhook");
 
-                  const steps: Array<{ name: string; ok: boolean; detail: string }> = [
+                  type StepState = "passed" | "human" | "skipped";
+                  const steps: Array<{ num: string; title: string; subtitle: string; state: StepState; detail: string }> = [
                     {
-                      name: "1. Intake Agent (LLM)",
-                      ok: Boolean(detail.grievance.category_id),
-                      detail: `Category ${detail.grievance.category_id || "—"} · Taluka ${
-                        detail.grievance.broad_location_taluka || "missing"
+                      num: "1",
+                      title: "Understand Complaint",
+                      subtitle: "Read language, issue, location & urgency",
+                      state: detail.grievance.category_id && detail.grievance.broad_location_taluka ? "passed" : "human",
+                      detail: `Category: ${detail.grievance.category_id || "Unclear"} · Taluka: ${
+                        detail.grievance.broad_location_taluka || "Missing"
                       }${
                         detail.grievance.confidence !== null
-                          ? ` · ${Math.round(detail.grievance.confidence * 100)}% conf`
+                          ? ` · ${Math.round(detail.grievance.confidence * 100)}% confident`
                           : ""
                       }`,
                     },
                     {
-                      name: "2. RAG / Case Memory",
-                      ok: !embeddingFailed && ragTopIds.length > 0,
+                      num: "2",
+                      title: "Find Similar Past Cases",
+                      subtitle: "Checked history for matching precedents",
+                      state: embeddingFailed ? "skipped" : ragTopIds.length > 0 ? "passed" : "skipped",
                       detail: embeddingFailed
-                        ? "Skipped (embedding service unavailable when run)"
+                        ? "Skipped — similarity search was unavailable"
                         : ragTopIds.length > 0
-                        ? `Retrieved ${ragTopIds.join(", ")}${
-                            citedIds.length > 0 ? ` · cited ${citedIds.join(", ")}` : ""
+                        ? `Matched ${ragTopIds.slice(0, 3).join(", ")}${
+                            citedIds.length > 0 ? ` (used ${citedIds.join(", ")})` : ""
                           }`
-                        : "No matching historical rows returned",
+                        : "No similar past cases found",
                     },
                     {
-                      name: "3. Duplicate Detection",
-                      ok: !embeddingFailed,
+                      num: "3",
+                      title: "Check for Duplicates",
+                      subtitle: "Grouped same issue & location under one incident",
+                      state: embeddingFailed ? "skipped" : "passed",
                       detail: embeddingFailed
-                        ? "Skipped (embedding service unavailable when run)"
+                        ? "Skipped — similarity search was unavailable"
                         : detail.grievance.incident_code
-                        ? `Grouped under ${detail.grievance.incident_code}`
-                        : "Unique case (no matching active incident)",
+                        ? `Grouped into incident ${detail.grievance.incident_code} (kept its own ticket ID)`
+                        : "Unique complaint — no duplicate found",
                     },
                     {
-                      name: "4. Policy Gate (Deterministic)",
-                      ok: Boolean(detail.grievance.policy_decision),
-                      detail: detail.grievance.policy_decision
-                        ? `${detail.grievance.policy_decision} (${(detail.grievance.policy_rule || "").split(":")[0]})`
-                        : "Pending",
+                      num: "4",
+                      title: "Safety & Rules Check",
+                      subtitle: "Decided if AI may draft reply or must wait for a human",
+                      state: handling.mode === "AI_HANDLED" ? "passed" : "human",
+                      detail: handling.reason,
                     },
                     {
-                      name: "5. Routing Agent (Deterministic)",
-                      ok: Boolean(detail.grievance.department_id),
+                      num: "5",
+                      title: "Assign Department",
+                      subtitle: "Picked the responsible team for this taluka",
+                      state: detail.grievance.department_id ? "passed" : "human",
                       detail:
                         detail.grievance.department_name ||
                         detail.grievance.department_id ||
-                        "Human triage queue",
+                        "Sent to human triage queue",
                     },
                     {
-                      name: "6. Predictive SLA Risk",
-                      ok: detail.grievance.breach_risk_score !== null,
+                      num: "6",
+                      title: "Check Delay Risk",
+                      subtitle: "Estimated if this case could miss its deadline",
+                      state:
+                        detail.grievance.breach_risk_score === null
+                          ? "skipped"
+                          : detail.grievance.breach_risk_score >= 0.7
+                          ? "human"
+                          : "passed",
                       detail:
                         detail.grievance.breach_risk_score !== null
-                          ? `Risk ${Math.round(detail.grievance.breach_risk_score * 100)}% (${
+                          ? `${Math.round(detail.grievance.breach_risk_score * 100)}% delay risk (${
                               detail.grievance.sla_days ?? "—"
-                            }d SLA)`
+                            }-day SLA)`
                           : "No estimate yet",
                     },
                     {
-                      name: "7. Action / Notify / Webhook",
-                      ok: Boolean(decisionAudit),
-                      detail: `${decisionAudit ? decisionAudit.action.replace("pipeline_decision:", "→ ") : "Pending"}${
-                        msgNotif ? ` · ${msgNotif.channel}: ${msgNotif.status}` : ""
-                      }${webhookNotif ? ` · webhook: ${webhookNotif.status}` : ""}`,
+                      num: "7",
+                      title: "Update & Notify",
+                      subtitle: "Saved status, alerted citizen & triggered webhook",
+                      state: decisionAudit ? "passed" : "skipped",
+                      detail: decisionAudit
+                        ? `Moved to ${decisionAudit.action.replace("pipeline_decision:", "")}${
+                            msgNotif ? " · citizen notified" : ""
+                          }${webhookNotif ? " · webhook sent" : ""}`
+                        : "Waiting for next action",
                     },
                   ];
 
                   return (
-                    <div className="space-y-2 rounded-xl bg-white p-3.5 ring-1 ring-slate-200/80">
-                      <p className="font-semibold text-slate-900">Agentic Pipeline Execution</p>
-                      <div className="space-y-1.5">
-                        {steps.map((st) => (
-                          <div
-                            key={st.name}
-                            className={`flex items-start gap-2 rounded-lg px-2.5 py-1.5 ${
-                              st.ok ? "bg-emerald-50/60" : "bg-amber-50/70"
-                            }`}
-                          >
-                            <CheckCircle2
-                              className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
-                                st.ok ? "text-emerald-600" : "text-amber-600"
-                              }`}
-                            />
-                            <div className="min-w-0">
-                              <span className="font-semibold text-slate-800">{st.name}: </span>
-                              <span className="break-words text-slate-600">{st.detail}</span>
+                    <div className="space-y-3">
+                      {/* Prominent AI vs Human Decision Banner */}
+                      <div
+                        className={`flex items-start gap-3 rounded-2xl p-3.5 ring-1 ${
+                          handling.mode === "AI_HANDLED"
+                            ? "bg-emerald-50/90 text-emerald-950 ring-emerald-200"
+                            : handling.mode === "NEEDS_HUMAN"
+                            ? "bg-amber-50/90 text-amber-950 ring-amber-200"
+                            : "bg-slate-50 text-slate-800 ring-slate-200"
+                        }`}
+                      >
+                        <div
+                          className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
+                            handling.mode === "AI_HANDLED"
+                              ? "bg-emerald-600 text-white"
+                              : handling.mode === "NEEDS_HUMAN"
+                              ? "bg-amber-500 text-white"
+                              : "bg-slate-400 text-white"
+                          }`}
+                        >
+                          {handling.mode === "AI_HANDLED" ? (
+                            <Bot className="h-4 w-4" />
+                          ) : handling.mode === "NEEDS_HUMAN" ? (
+                            <ShieldAlert className="h-4 w-4" />
+                          ) : (
+                            <Clock className="h-4 w-4" />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold">
+                            {handling.mode === "AI_HANDLED"
+                              ? "Handled by AI — Waiting for Citizen Confirmation"
+                              : handling.mode === "NEEDS_HUMAN"
+                              ? "Needs Human Officer Attention"
+                              : "Pending Review"}
+                          </p>
+                          <p className="mt-0.5 text-xs opacity-90">{handling.reason}</p>
+                        </div>
+                      </div>
+
+                      {/* Plain-English 7-Step Vertical Timeline */}
+                      <div className="space-y-2 rounded-2xl bg-white p-4 ring-1 ring-slate-200/80">
+                        <p className="text-xs font-bold uppercase tracking-wide text-slate-500">
+                          How AI Checked This Complaint
+                        </p>
+                        <div className="space-y-2">
+                          {steps.map((st) => (
+                            <div
+                              key={st.num}
+                              className="flex items-start justify-between gap-3 rounded-xl bg-slate-50/70 px-3 py-2"
+                            >
+                              <div className="flex min-w-0 items-start gap-2.5">
+                                <span
+                                  className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${
+                                    st.state === "passed"
+                                      ? "bg-emerald-100 text-emerald-800"
+                                      : st.state === "human"
+                                      ? "bg-amber-100 text-amber-900"
+                                      : "bg-slate-200 text-slate-600"
+                                  }`}
+                                >
+                                  {st.num}
+                                </span>
+                                <div className="min-w-0">
+                                  <p className="text-xs font-semibold text-slate-900">{st.title}</p>
+                                  <p className="text-[11px] text-slate-500">{st.subtitle}</p>
+                                  <p className="mt-0.5 break-words text-[11px] font-medium text-slate-700">
+                                    {st.detail}
+                                  </p>
+                                </div>
+                              </div>
+                              <span
+                                className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                  st.state === "passed"
+                                    ? "bg-emerald-100 text-emerald-800"
+                                    : st.state === "human"
+                                    ? "bg-amber-100 text-amber-900"
+                                    : "bg-slate-200 text-slate-600"
+                                }`}
+                              >
+                                {st.state === "passed" ? "Passed" : st.state === "human" ? "Needs Human" : "Skipped"}
+                              </span>
                             </div>
-                          </div>
-                        ))}
+                          ))}
+                        </div>
                       </div>
                     </div>
                   );
