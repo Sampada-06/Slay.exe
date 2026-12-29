@@ -96,6 +96,74 @@ def test_health_and_jwt_auth_flow(tmp_path: Path) -> None:
         app.dependency_overrides.clear()
 
 
+def test_citizen_registration_flow(tmp_path: Path) -> None:
+    """Public registration creates role='citizen' only, prevents duplicates, and blocks privilege escalation."""
+    _, SessionCls = _make_test_session(tmp_path)
+
+    def override_get_db():
+        db = SessionCls()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        client = TestClient(app)
+
+        # Even if client tries to inject role='admin' / department_id='D001', backend forces 'citizen'
+        reg = client.post(
+            "/api/auth/register",
+            json={
+                "name": "Priya Deshmukh",
+                "mobile": "9876543210",
+                "password": "strong-password-1",
+                "role": "admin",
+                "department_id": "D001",
+            },
+        )
+        assert reg.status_code == 201, reg.text
+        data = reg.json()
+        assert data["user"]["role"] == "citizen"
+        assert data["user"]["department_id"] is None
+        assert data["user"]["name"] == "Priya Deshmukh"
+
+        # Returned JWT immediately authenticates /api/auth/me
+        me = client.get("/api/auth/me", headers={"Authorization": f"Bearer {data['access_token']}"})
+        assert me.status_code == 200
+        assert me.json()["role"] == "citizen"
+
+        # Duplicate mobile is rejected with 409
+        dup = client.post(
+            "/api/auth/register",
+            json={"name": "Another User", "mobile": "9876543210", "password": "strong-password-2"},
+        )
+        assert dup.status_code == 409
+
+        # Invalid mobile / short password rejected
+        assert (
+            client.post(
+                "/api/auth/register", json={"name": "Short Pass", "mobile": "9123456789", "password": "123"}
+            ).status_code
+            == 422
+        )
+        assert (
+            client.post(
+                "/api/auth/register", json={"name": "Bad Mobile", "mobile": "12345abcde", "password": "strong-password-1"}
+            ).status_code
+            == 400
+        )
+
+        # Registered citizen can subsequently log in with their password
+        login_resp = client.post(
+            "/api/auth/login", json={"mobile": "9876543210", "password": "strong-password-1"}
+        )
+        assert login_resp.status_code == 200
+        assert login_resp.json()["user"]["role"] == "citizen"
+    finally:
+        app.dependency_overrides.clear()
+
+
 def test_pii_redaction_for_langfuse() -> None:
     from backend.app.services.observability import redact_pii
 

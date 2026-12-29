@@ -1,3 +1,5 @@
+import re
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import jwt
@@ -5,17 +7,24 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend.app.core.security import create_access_token, decode_access_token, verify_password
+from backend.app.core.security import create_access_token, decode_access_token, hash_password, verify_password
 from backend.app.db.session import get_db
 from backend.app.models.models import Department, User
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 bearer_scheme = HTTPBearer(auto_error=False)
+_MOBILE_RE = re.compile(r"^\+?\d{10,15}$")
 
 
 class LoginRequest(BaseModel):
     mobile: str = Field(..., min_length=6, max_length=20)
     password: str = Field(..., min_length=4, max_length=128)
+
+
+class RegisterRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=120)
+    mobile: str = Field(..., min_length=10, max_length=20)
+    password: str = Field(..., min_length=6, max_length=128)
 
 
 class UserSummary(BaseModel):
@@ -58,6 +67,63 @@ def get_current_user(
     if user is None or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found or inactive")
     return user
+
+
+@router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
+def register(body: RegisterRequest, db: Session = Depends(get_db)) -> TokenResponse:
+    """Public self-registration endpoint.
+
+    ALWAYS assigns role='citizen' and department_id=None so nobody can self-register
+    as an officer or admin. Officer/admin accounts are provisioned separately by admins.
+    """
+    clean_name = body.name.strip()
+    clean_mobile = re.sub(r"[\s-]", "", body.mobile.strip())
+    if len(clean_name) < 2:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please enter your full name.",
+        )
+    if not _MOBILE_RE.match(clean_mobile):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please enter a valid 10-to-15 digit mobile number.",
+        )
+
+    existing = db.execute(select(User).where(User.mobile == clean_mobile)).scalar_one_or_none()
+    if existing is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this mobile number already exists. Please sign in instead.",
+        )
+
+    user = User(
+        name=clean_name,
+        mobile=clean_mobile,
+        password_hash=hash_password(body.password),
+        role="citizen",
+        department_id=None,
+        is_active=True,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+
+    token = create_access_token(
+        subject=str(user.id),
+        role=user.role,
+        extra={"name": user.name, "department_id": None},
+    )
+    return TokenResponse(
+        access_token=token,
+        user=UserSummary(
+            id=user.id,
+            name=user.name,
+            mobile=user.mobile,
+            role=user.role,
+            department_id=None,
+            department_name=None,
+        ),
+    )
 
 
 @router.post("/login", response_model=TokenResponse)

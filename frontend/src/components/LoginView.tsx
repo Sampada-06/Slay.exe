@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { motion } from "framer-motion";
-import { Lock, Phone, ShieldCheck, UserCheck } from "lucide-react";
+import { Lock, Phone, ShieldCheck, User } from "lucide-react";
 import { api, setStoredToken, type UserSummary } from "@/lib/api";
 import { t, type UiLang } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
@@ -19,21 +19,52 @@ const LANG_OPTIONS: Array<{ code: UiLang; label: string }> = [
 ];
 
 export function LoginView({ onLogin, lang, onLangChange }: LoginViewProps) {
-  const [mobile, setMobile] = useState("9000000001");
+  const [mode, setMode] = useState<"login" | "register">("login");
+  const [name, setName] = useState("");
+  const [mobile, setMobile] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  function switchMode(nextMode: "login" | "register") {
+    setMode(nextMode);
+    setError(null);
+    setPassword("");
+    setConfirmPassword("");
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+
+    if (mode === "register") {
+      if (password !== confirmPassword) {
+        setError(t(lang, "passwordMismatch"));
+        return;
+      }
+      if (password.length < 6) {
+        setError("Password must be at least 6 characters.");
+        return;
+      }
+    }
+
     setLoading(true);
     try {
-      const resp = await api.login(mobile.trim(), password);
+      const resp =
+        mode === "register"
+          ? await api.register(name.trim(), mobile.trim(), password)
+          : await api.login(mobile.trim(), password);
       setStoredToken(resp.access_token);
       onLogin(resp.user);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Login failed");
+      setError(
+        err instanceof Error
+          ? err.message
+          : mode === "register"
+          ? "Registration failed"
+          : "Login failed"
+      );
     } finally {
       setLoading(false);
     }
@@ -79,11 +110,68 @@ export function LoginView({ onLogin, lang, onLangChange }: LoginViewProps) {
         </div>
 
         <Card className="border-slate-200/90 shadow-lg shadow-indigo-950/5">
-          <CardHeader className="pb-3">
-            <CardTitle className="text-lg text-slate-900">{t(lang, "signIn")}</CardTitle>
+          <CardHeader className="space-y-4 pb-3">
+            <div
+              className="grid grid-cols-2 rounded-xl bg-slate-100 p-1"
+              role="tablist"
+              aria-label="Authentication mode"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === "login"}
+                onClick={() => switchMode("login")}
+                className={`rounded-lg py-2 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 ${
+                  mode === "login"
+                    ? "bg-white text-indigo-900 shadow-sm"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                {t(lang, "signIn")}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === "register"}
+                onClick={() => switchMode("register")}
+                className={`rounded-lg py-2 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 ${
+                  mode === "register"
+                    ? "bg-white text-indigo-900 shadow-sm"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                {t(lang, "registerTab")}
+              </button>
+            </div>
+            <CardTitle className="text-lg text-slate-900">
+              {mode === "register" ? t(lang, "createAccount") : t(lang, "signIn")}
+            </CardTitle>
           </CardHeader>
-          <CardContent className="space-y-5">
+
+          <CardContent className="space-y-4">
             <form onSubmit={handleSubmit} className="space-y-4">
+              {mode === "register" && (
+                <div className="space-y-1.5">
+                  <label htmlFor="auth-name" className="text-xs font-semibold text-slate-700">
+                    {t(lang, "fullNameLabel")}
+                  </label>
+                  <div className="relative">
+                    <User className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
+                    <input
+                      id="auth-name"
+                      type="text"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      placeholder="e.g. Priya Deshmukh"
+                      autoComplete="name"
+                      required
+                      minLength={2}
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50/50 py-2.5 pl-10 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-600/20"
+                    />
+                  </div>
+                </div>
+              )}
+
               <div className="space-y-1.5">
                 <label htmlFor="login-mobile" className="text-xs font-semibold text-slate-700">
                   {t(lang, "mobileLabel")}
@@ -92,10 +180,11 @@ export function LoginView({ onLogin, lang, onLangChange }: LoginViewProps) {
                   <Phone className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
                   <input
                     id="login-mobile"
-                    type="text"
+                    type="tel"
                     value={mobile}
                     onChange={(e) => setMobile(e.target.value)}
-                    placeholder="9000000001"
+                    placeholder="10-digit mobile number"
+                    autoComplete="tel"
                     required
                     className="w-full rounded-xl border border-slate-200 bg-slate-50/50 py-2.5 pl-10 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-600/20"
                   />
@@ -113,12 +202,36 @@ export function LoginView({ onLogin, lang, onLangChange }: LoginViewProps) {
                     type="password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••"
+                    placeholder={mode === "register" ? "Minimum 6 characters" : "••••••••"}
+                    autoComplete={mode === "register" ? "new-password" : "current-password"}
                     required
+                    minLength={mode === "register" ? 6 : 4}
                     className="w-full rounded-xl border border-slate-200 bg-slate-50/50 py-2.5 pl-10 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-600/20"
                   />
                 </div>
               </div>
+
+              {mode === "register" && (
+                <div className="space-y-1.5">
+                  <label htmlFor="auth-confirm-password" className="text-xs font-semibold text-slate-700">
+                    {t(lang, "confirmPasswordLabel")}
+                  </label>
+                  <div className="relative">
+                    <Lock className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
+                    <input
+                      id="auth-confirm-password"
+                      type="password"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="Re-enter password"
+                      autoComplete="new-password"
+                      required
+                      minLength={6}
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50/50 py-2.5 pl-10 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-600/20"
+                    />
+                  </div>
+                </div>
+              )}
 
               {error && (
                 <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700">
@@ -131,39 +244,21 @@ export function LoginView({ onLogin, lang, onLangChange }: LoginViewProps) {
                 className="h-11 w-full rounded-xl bg-indigo-800 text-sm font-semibold text-white hover:bg-indigo-900"
                 disabled={loading}
               >
-                {loading ? t(lang, "signingIn") : t(lang, "signIn")}
+                {loading
+                  ? mode === "register"
+                    ? t(lang, "creatingAccount")
+                    : t(lang, "signingIn")
+                  : mode === "register"
+                  ? t(lang, "createAccount")
+                  : t(lang, "signIn")}
               </Button>
             </form>
 
-            <div className="rounded-xl border border-teal-200/70 bg-teal-50/50 p-3.5 text-xs text-slate-700">
-              <div className="flex items-center gap-1.5 font-semibold text-teal-900">
-                <UserCheck className="h-3.5 w-3.5 text-teal-700" />
-                Synthetic Demo Accounts (Quick-Fill Mobile)
-              </div>
-              <p className="mt-0.5 text-[11px] text-slate-600">
-                Non-operational demo mobiles. Enter the matching password configured in your local .env.
-              </p>
-              <div className="mt-2.5 flex flex-wrap gap-2">
-                {[
-                  { label: "Citizen", num: "9000000001" },
-                  { label: "Officer (Public Works)", num: "9000000002" },
-                  { label: "Admin", num: "9000000003" },
-                ].map((acc) => (
-                  <button
-                    key={acc.num}
-                    type="button"
-                    onClick={() => setMobile(acc.num)}
-                    className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 ${
-                      mobile === acc.num
-                        ? "border-indigo-700 bg-indigo-800 text-white"
-                        : "border-slate-200 bg-white text-slate-700 hover:border-indigo-300 hover:text-indigo-800"
-                    }`}
-                  >
-                    {acc.label}: {acc.num}
-                  </button>
-                ))}
-              </div>
-            </div>
+            <p className="pt-1 text-center text-[11px] leading-relaxed text-slate-500">
+              {mode === "register"
+                ? "New accounts are registered as Citizen accounts."
+                : t(lang, "staffLoginNote")}
+            </p>
           </CardContent>
         </Card>
       </motion.div>

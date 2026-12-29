@@ -269,6 +269,12 @@ export const api = {
       body: JSON.stringify({ mobile, password }),
     });
   },
+  register(name: string, mobile: string, password: string) {
+    return request<LoginResponse>("/api/auth/register", {
+      method: "POST",
+      body: JSON.stringify({ name, mobile, password }),
+    });
+  },
   me() {
     return request<UserSummary>("/api/auth/me");
   },
