@@ -842,6 +842,116 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
             </CardContent>
           </Card>
 
+          {/* Admin-only: Complaints Grouped by Department (Single-Dashboard View) */}
+          {items.length > 0 && (() => {
+            const grouped = new Map<string, { id: string; name: string; rows: GrievanceItem[] }>();
+            for (const g of items) {
+              const key = g.department_id || "UNASSIGNED";
+              const name = g.department_name || g.department_id || "Human Triage (Unassigned)";
+              if (!grouped.has(key)) {
+                grouped.set(key, { id: key, name, rows: [] });
+              }
+              grouped.get(key)!.rows.push(g);
+            }
+            const sections = Array.from(grouped.values()).sort((a, b) => {
+              if (a.id === "UNASSIGNED") return -1;
+              if (b.id === "UNASSIGNED") return 1;
+              return b.rows.length - a.rows.length;
+            });
+
+            return (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="flex items-center gap-2 text-sm font-bold text-slate-800">
+                    <Building2 className="h-4 w-4 text-indigo-700" />
+                    Complaints by Department ({sections.length})
+                  </h2>
+                  <span className="text-[11px] text-slate-500">
+                    Manage every department from this single dashboard
+                  </span>
+                </div>
+                <div className="grid gap-4 lg:grid-cols-2">
+                  {sections.map((sec) => {
+                    const humanCount = sec.rows.filter((r) => getHandlingStatus(r).mode === "NEEDS_HUMAN").length;
+                    return (
+                      <Card
+                        key={sec.id}
+                        className={`shadow-sm ${
+                          sec.id === "UNASSIGNED"
+                            ? "border-amber-200 bg-amber-50/30"
+                            : "border-slate-200/70"
+                        }`}
+                      >
+                        <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2.5">
+                          <div className="min-w-0">
+                            <CardTitle className="truncate text-sm">{sec.name}</CardTitle>
+                            <p className="text-[11px] text-slate-500">
+                              {sec.id === "UNASSIGNED" ? "Needs department assignment" : `Dept ID: ${sec.id}`}
+                            </p>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {humanCount > 0 && (
+                              <Badge variant="warning">{humanCount} human</Badge>
+                            )}
+                            <Badge variant="neutral">{sec.rows.length}</Badge>
+                          </div>
+                        </CardHeader>
+                        <CardContent className="space-y-2 text-xs">
+                          {sec.rows.slice(0, 4).map((g) => {
+                            const handling = getHandlingStatus(g);
+                            return (
+                              <div
+                                key={g.grievance_code}
+                                onClick={() => loadDetail(g.grievance_code)}
+                                className="flex cursor-pointer items-center justify-between gap-2 rounded-xl bg-white p-2.5 ring-1 ring-slate-200/60 transition-colors hover:bg-indigo-50/40"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <p className="line-clamp-1 font-medium text-slate-900">
+                                    {g.ai_summary || g.complaint_text}
+                                  </p>
+                                  <p className="mt-0.5 text-[10px] text-slate-500">
+                                    <span className="font-mono">{g.grievance_code}</span> ·{" "}
+                                    {g.broad_location_taluka || "Unknown taluka"}
+                                  </p>
+                                </div>
+                                <div className="flex shrink-0 items-center gap-1">
+                                  <span
+                                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                      handling.mode === "AI_HANDLED"
+                                        ? "bg-emerald-50 text-emerald-800"
+                                        : handling.mode === "NEEDS_HUMAN"
+                                        ? "bg-amber-50 text-amber-900"
+                                        : "bg-slate-100 text-slate-600"
+                                    }`}
+                                  >
+                                    {handling.mode === "AI_HANDLED" ? "AI" : "Human"}
+                                  </span>
+                                  <Badge variant={statusBadgeVariant(g.status)}>{g.status}</Badge>
+                                </div>
+                              </div>
+                            );
+                          })}
+                          {sec.rows.length > 4 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDeptFilter(sec.id === "UNASSIGNED" ? "" : sec.id);
+                                onNavigate("QUEUE");
+                              }}
+                              className="w-full rounded-lg py-1 text-center text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50"
+                            >
+                              View all {sec.rows.length} in queue →
+                            </button>
+                          )}
+                        </CardContent>
+                      </Card>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
+
           {/* Incident Groups summary on Admin Overview */}
           <div className="space-y-3">
             <h2 className="text-sm font-bold text-slate-800">{t(lang, "incidentsTab")}</h2>
