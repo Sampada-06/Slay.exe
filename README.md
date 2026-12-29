@@ -4,6 +4,12 @@
 
 See [SPEC.md](SPEC.md) for the single source of truth, [docs/data_profile.md](docs/data_profile.md) for the raw dataset profile, and [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md) for the 2–5 minute hackathon demo script.
 
+### Live Deployment
+- **Frontend (Vercel)**: https://complain-solver.vercel.app
+- **Backend API Health (Render)**: https://complain-solver-api.onrender.com/health
+- **Database**: Neon PostgreSQL (Singapore region)
+- **Public Langfuse Trace**: `TODO: paste your public Langfuse trace link here (test it in an Incognito window before submission!)`
+
 ---
 
 ## Architecture
@@ -116,7 +122,15 @@ Open `http://localhost:5173`. Synthetic demo mobiles:
 | Method & Path | Role | Description |
 | --- | --- | --- |
 | `GET /health` | Public | Health check (DB, Langfuse config, LLM chain) |
+| `POST /api/auth/register` | Public | Self-service citizen account registration (returns JWT) |
 | `POST /api/auth/login` / `GET /api/auth/me` | Public / Auth | JWT login (mobile + bcrypt password, no OTP) |
+| `GET/PUT/DELETE /api/drafts/current` | Citizen+ | Save, resume, and discard partial intake drafts |
+| `POST /api/policies/apply` / `GET /api/policies/versions` | Admin | Live policy & schema updates (`V2 -> V3 -> V4`) with validation & rollback |
+| `POST /api/grievances/{code}/fields` | Citizen+ | Submit newly required schema fields after live policy changes |
+| `GET/POST /api/grievances/{code}/tasks` | Officer/Admin | Linked multi-department tasks, prerequisites & `A->B->A` hand-off loop detector |
+| `GET/POST /api/grievances/{code}/verify-repair` | Officer/Admin | Before/after field photo forensics & anti-spoofing (human review required) |
+| `GET /api/admin/hotspots` | Admin | Recurring hotspot & possible root-cause analyzer vs single-incident duplicates |
+| `POST /api/admin/run-silence-scan` | Admin | Silent-citizen reminders (never auto-closes; flags urgent cases) |
 | `POST /api/intake/turn` | Public | Single conversational Intake turn (never writes to DB) |
 | `POST /api/grievances` | Citizen+ | Requires `confirmed=true`; saves grievance first, runs LangGraph pipeline |
 | `GET /api/grievances` | Auth | Citizen sees own grievances only; Officer/Admin sees full filterable queue |
@@ -148,6 +162,17 @@ npm --prefix frontend run build
 
 ### Offline Embedding Cache Note
 If using a local HuggingFace model (`EMBEDDING_MODEL=sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2`), weights are cached at `%USERPROFILE%\.cache\huggingface\hub\` (Windows) or `~/.cache/huggingface/hub/` (Linux/macOS), configurable via `HF_HOME`, and work offline with `HF_HUB_OFFLINE=1`. When using `gemini:gemini-embedding-001`, vectors are cached on disk under `.llm_cache/embeddings/`.
+
+---
+
+## HackFusion 4.0 Extensions (All 7 Implemented)
+1. **Extension 01 — Live Policy & Schema Changes (V1→V4)**: Versioned, ordered rule & form patches (`data/policies/`) with validation, rollback, SLA recount from original `created_at`, idempotent migrations, and inline citizen missing-field prompts.
+2. **Extension 02 — Adversarial Inputs & Prompt Injection**: EN/HI/MR guardrails (`guardrails.py`), indirect RAG injection scanning, Aadhaar/PAN/phone/email masking, untrusted-input wrapping, and `security_prompt_injection_blocked` audit alerts.
+3. **Extension 03 — Department Dependencies & Hand-off Loops**: Linked multi-department tasks (`burst_pipe` preset with `BLOCKED` prerequisites), closure guard (`409` while required tasks remain open), and unchanged `A → B → A` loop detection escalating to `SENIOR_OFFICER`.
+4. **Extension 04 — Field Verification & Anti-Spoofing**: Pillow-based before/after photo forensics (SHA-256 exact & cross-case reuse, 64-bit `dhash` & center-crop check, clarity/blur variance, EXIF/supplied timestamps, Haversine GPS distance) returning `Matched` / `Suspicious` / `Uncertain` with mandatory human review.
+5. **Extension 05 — Silent Citizens & Poor Connectivity**: Server-saved drafts, `localStorage` offline pending queue with auto-retry on reconnect, `client_request_id` idempotency, and silent-citizen reminders that never auto-close.
+6. **Extension 06 — Recurring Hotspots & Root Causes**: Separates `SINGLE_INCIDENT_DUPLICATES` from `RECURRING_HOTSPOT` (≥21d apart or returning after prior repair), citing exact case IDs/dates/locations with explicit uncertainty notes.
+7. **Extension 07 — Reopening & 3-Level Escalation Ladder**: Deterministic ladder (`L0 DUTY_OFFICER → L1 SUPERVISOR → L2 SENIOR_OFFICER → L3 HUMAN_INTERVENTION`) with trigger-once deduplication and simulated clock scan (`Simulate +3d Clock`).
 
 ---
 

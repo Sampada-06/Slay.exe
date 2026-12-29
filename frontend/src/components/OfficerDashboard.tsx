@@ -106,6 +106,14 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
   const [policyMsg, setPolicyMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [hotspots, setHotspots] = useState<Awaited<ReturnType<typeof api.getHotspots>> | null>(null);
   const [linkedTasks, setLinkedTasks] = useState<Awaited<ReturnType<typeof api.listTasks>>>([]);
+  const [verifications, setVerifications] = useState<Awaited<ReturnType<typeof api.listVerifications>>>([]);
+  const [beforeFile, setBeforeFile] = useState<File | null>(null);
+  const [afterFile, setAfterFile] = useState<File | null>(null);
+  const [beforeLat, setBeforeLat] = useState("");
+  const [beforeLon, setBeforeLon] = useState("");
+  const [afterLat, setAfterLat] = useState("");
+  const [afterLon, setAfterLon] = useState("");
+  const [verifyingPhotos, setVerifyingPhotos] = useState(false);
 
   const [filter, setFilter] = useState<"ALL" | "SENSITIVE" | "ESCALATED" | "REOPENED">("ALL");
   const [deptFilter, setDeptFilter] = useState<string>("");
@@ -197,12 +205,14 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
     setSelectedCode(code);
     setUpdateMsg(null);
     try {
-      const [d, tks] = await Promise.all([
+      const [d, tks, vers] = await Promise.all([
         api.getGrievanceDetail(code),
         api.listTasks(code).catch(() => []),
+        api.listVerifications(code).catch(() => []),
       ]);
       setDetail(d);
       setLinkedTasks(tks);
+      setVerifications(vers);
       const options = TRANSITION_OPTIONS[d.grievance.status] || [];
       setNextStatus(options[0] || "IN_PROGRESS");
       // Option A: collapse manual form for Admin (Supervisor Override) and for routine RESOLUTION_SUBMITTED cases.
@@ -1577,6 +1587,181 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                             <p className="mt-1 text-[10px] text-slate-500">
                               Transfers: {tk.transfer_history.map((h) => `${h.from_dept}→${h.to_dept}`).join(" , ")}
                             </p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Extension 04: Field Verification & Anti-Spoofing */}
+                <div className="space-y-2.5 rounded-xl bg-slate-50/70 p-3.5 ring-1 ring-slate-200/70">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-900">
+                      Field Verification & Anti-Spoofing ({verifications.length})
+                    </span>
+                    <Badge variant="outline" className="text-[10px]">
+                      Human review required
+                    </Badge>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-[11px]">
+                    <label className="space-y-1">
+                      <span className="font-medium text-slate-700">Before photo</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={(e) => setBeforeFile(e.target.files?.[0] || null)}
+                        className="block w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10px]"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="font-medium text-slate-700">After photo</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={(e) => setAfterFile(e.target.files?.[0] || null)}
+                        className="block w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10px]"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 text-[10px]">
+                    <input
+                      type="text"
+                      value={beforeLat}
+                      onChange={(e) => setBeforeLat(e.target.value)}
+                      placeholder="Before lat (opt)"
+                      className="rounded-lg border border-slate-200 bg-white px-2 py-1"
+                    />
+                    <input
+                      type="text"
+                      value={beforeLon}
+                      onChange={(e) => setBeforeLon(e.target.value)}
+                      placeholder="Before lon (opt)"
+                      className="rounded-lg border border-slate-200 bg-white px-2 py-1"
+                    />
+                    <input
+                      type="text"
+                      value={afterLat}
+                      onChange={(e) => setAfterLat(e.target.value)}
+                      placeholder="After lat (opt)"
+                      className="rounded-lg border border-slate-200 bg-white px-2 py-1"
+                    />
+                    <input
+                      type="text"
+                      value={afterLon}
+                      onChange={(e) => setAfterLon(e.target.value)}
+                      placeholder="After lon (opt)"
+                      className="rounded-lg border border-slate-200 bg-white px-2 py-1"
+                    />
+                  </div>
+
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!beforeFile || !afterFile || verifyingPhotos}
+                    onClick={async () => {
+                      if (!beforeFile || !afterFile || !detail) return;
+                      setVerifyingPhotos(true);
+                      const readB64 = (file: File) =>
+                        new Promise<string>((resolve, reject) => {
+                          const reader = new FileReader();
+                          reader.onload = () => resolve(String(reader.result || ""));
+                          reader.onerror = () => reject(new Error("Could not read file"));
+                          reader.readAsDataURL(file);
+                        });
+                      try {
+                        const [b64Before, b64After] = await Promise.all([
+                          readB64(beforeFile),
+                          readB64(afterFile),
+                        ]);
+                        const beforeGps =
+                          beforeLat.trim() && beforeLon.trim()
+                            ? { lat: Number(beforeLat), lon: Number(beforeLon) }
+                            : null;
+                        const afterGps =
+                          afterLat.trim() && afterLon.trim()
+                            ? { lat: Number(afterLat), lon: Number(afterLon) }
+                            : null;
+                        await api.verifyRepair(detail.grievance.grievance_code, {
+                          before_image_b64: b64Before,
+                          after_image_b64: b64After,
+                          before_filename: beforeFile.name,
+                          after_filename: afterFile.name,
+                          before_gps: beforeGps,
+                          after_gps: afterGps,
+                        });
+                        const vers = await api.listVerifications(detail.grievance.grievance_code);
+                        setVerifications(vers);
+                        setToast({ kind: "success", text: "Repair photos analyzed (human review required)." });
+                      } catch {
+                        setToast({ kind: "error", text: "Could not inspect uploaded photos." });
+                      } finally {
+                        setVerifyingPhotos(false);
+                      }
+                    }}
+                    className="h-7 rounded-lg text-[11px]"
+                  >
+                    {verifyingPhotos ? "Checking..." : "Verify Repair Photos"}
+                  </Button>
+
+                  <p className="text-[10px] italic text-slate-500">
+                    AI assessment alone cannot prove that a repair happened — human reviewer approval required.
+                  </p>
+
+                  {verifications.length > 0 && (
+                    <div className="space-y-2">
+                      {verifications.map((v) => (
+                        <div
+                          key={v.id}
+                          className={`space-y-1.5 rounded-lg p-2.5 text-[11px] ${
+                            v.verdict === "SUSPICIOUS_HUMAN_REVIEW"
+                              ? "bg-red-50 ring-1 ring-red-200"
+                              : v.verdict === "NEEDS_MORE_EVIDENCE"
+                              ? "bg-amber-50 ring-1 ring-amber-200"
+                              : "bg-emerald-50/70 ring-1 ring-emerald-200"
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <span className="font-mono text-[10px] text-slate-600">
+                              #{v.before_sha256} → #{v.after_sha256}
+                            </span>
+                            <Badge
+                              variant={
+                                v.verdict === "SUSPICIOUS_HUMAN_REVIEW"
+                                  ? "destructive"
+                                  : v.verdict === "NEEDS_MORE_EVIDENCE"
+                                  ? "warning"
+                                  : "success"
+                              }
+                            >
+                              {v.verdict}
+                            </Badge>
+                          </div>
+                          {v.matched.length > 0 && (
+                            <div className="space-y-0.5 text-emerald-900">
+                              <p className="font-semibold">Matched</p>
+                              {v.matched.map((m, i) => (
+                                <p key={`m-${i}`}>• {m}</p>
+                              ))}
+                            </div>
+                          )}
+                          {v.suspicious.length > 0 && (
+                            <div className="space-y-0.5 text-red-900">
+                              <p className="font-semibold">Suspicious</p>
+                              {v.suspicious.map((s, i) => (
+                                <p key={`s-${i}`}>• {s}</p>
+                              ))}
+                            </div>
+                          )}
+                          {v.uncertain.length > 0 && (
+                            <div className="space-y-0.5 text-amber-900">
+                              <p className="font-semibold">Uncertain (need more evidence)</p>
+                              {v.uncertain.map((u, i) => (
+                                <p key={`u-${i}`}>• {u}</p>
+                              ))}
+                            </div>
                           )}
                         </div>
                       ))}

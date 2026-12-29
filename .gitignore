@@ -10,6 +10,7 @@
 
 # Vector store & LLM cache
 data/chroma/
+data/uploads/
 .llm_cache/
 data/llm_cache/
 

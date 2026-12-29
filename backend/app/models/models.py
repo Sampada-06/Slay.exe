@@ -405,3 +405,30 @@ class GrievanceTask(Base):
     escalated_owner: Mapped[str | None] = mapped_column(String(80), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class FieldVerification(Base):
+    """Extension 04: Before/after photo verification & anti-spoofing assessment (never auto-proves repair)."""
+
+    __tablename__ = "field_verifications"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    grievance_id: Mapped[int] = mapped_column(Integer, ForeignKey("grievances.id"), nullable=False, index=True)
+    before_path: Mapped[str] = mapped_column(String(500), nullable=False)
+    after_path: Mapped[str] = mapped_column(String(500), nullable=False)
+    before_sha256: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    after_sha256: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    before_dhash: Mapped[str] = mapped_column(String(32), nullable=False)
+    after_dhash: Mapped[str] = mapped_column(String(32), nullable=False)
+    before_gps_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    after_gps_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    before_taken_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    after_taken_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    verdict: Mapped[str] = mapped_column(String(40), nullable=False)  # PLAUSIBLE_FOR_REVIEW, NEEDS_MORE_EVIDENCE, SUSPICIOUS_HUMAN_REVIEW
+    matched_json: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    suspicious_json: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    uncertain_json: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    change_summary: Mapped[str] = mapped_column(Text, nullable=False)
+    needs_human_review: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    uploaded_by: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

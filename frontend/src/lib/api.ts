@@ -584,6 +584,59 @@ export const api = {
       { method: "POST" }
     );
   },
+  listVerifications(code: string) {
+    return request<
+      Array<{
+        id: number;
+        grievance_id: number;
+        before_sha256: string;
+        after_sha256: string;
+        verdict: string;
+        matched: string[];
+        suspicious: string[];
+        uncertain: string[];
+        change_summary: string;
+        needs_human_review: boolean;
+        uploaded_by: string;
+        created_at: string | null;
+        disclaimer: string;
+      }>
+    >(`/api/grievances/${encodeURIComponent(code)}/verifications`);
+  },
+  verifyRepair(
+    code: string,
+    payload: {
+      before_image_b64: string;
+      after_image_b64: string;
+      before_filename?: string;
+      after_filename?: string;
+      before_gps?: { lat: number; lon: number } | null;
+      after_gps?: { lat: number; lon: number } | null;
+      before_taken_at?: string | null;
+      after_taken_at?: string | null;
+    }
+  ) {
+    return request<{
+      verification: {
+        id: number;
+        grievance_id: number;
+        before_sha256: string;
+        after_sha256: string;
+        verdict: string;
+        matched: string[];
+        suspicious: string[];
+        uncertain: string[];
+        change_summary: string;
+        needs_human_review: boolean;
+        uploaded_by: string;
+        created_at: string | null;
+        disclaimer: string;
+      };
+    }>(`/api/grievances/${encodeURIComponent(code)}/verify-repair`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
   mockWebhookEvents() {
     return request<{ count: number; events: Array<Record<string, unknown>> }>(
       "/api/webhooks/mock-receiver/events"
