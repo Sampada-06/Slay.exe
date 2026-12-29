@@ -44,6 +44,7 @@ from backend.app.services.escalation_scheduler import (
     escalate_one_level,
     scan_and_escalate_sla_risks,
 )
+from backend.app.services.hotspots import analyze_recurring_hotspots
 from backend.app.services.events import event_bus, format_sse
 from backend.app.services.observability import (
     build_project_url,
@@ -934,6 +935,23 @@ def trigger_sla_scan(
         "advance_hours": advance_hours,
         "simulated_now": sim_dt.isoformat() if sim_dt else None,
     }
+
+
+@router.get("/admin/hotspots")
+def get_recurring_hotspots(
+    include_history_csv: bool = True,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Extension 06: Separate recurring multi-month hotspots from single-incident duplicate clusters."""
+    if current_user.role not in {"officer", "admin"}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Officer or Admin role required")
+    dept_filter = current_user.department_id if current_user.role == "officer" else None
+    return analyze_recurring_hotspots(
+        db,
+        include_history_csv=include_history_csv,
+        department_filter=dept_filter,
+    )
 
 
 @router.get("/admin/audit-logs")

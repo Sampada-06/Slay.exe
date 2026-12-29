@@ -487,6 +487,47 @@ export const api = {
       note: string;
     }>(`/api/admin/run-silence-scan?silence_hours=${silenceHours}`, { method: "POST" });
   },
+  getHotspots() {
+    return request<{
+      summary: string;
+      recurring_hotspots: Array<{
+        hotspot_id: string;
+        pattern_type: string;
+        taluka: string;
+        locality: string;
+        episode_count: number;
+        total_reports: number;
+        span_days: number;
+        returned_after_prior_repair: boolean;
+        categories: string[];
+        cited_cases: Array<{
+          id: string;
+          date: string;
+          status: string;
+          category: string;
+          location: string;
+        }>;
+        possible_root_cause: string;
+        uncertainty_note: string;
+        recommended_action: string;
+      }>;
+      single_incident_clusters: Array<{
+        pattern_type: string;
+        taluka: string;
+        locality: string;
+        report_count: number;
+        span_days: number;
+        cited_cases: Array<{
+          id: string;
+          date: string;
+          status: string;
+          category: string;
+          location: string;
+        }>;
+        explanation: string;
+      }>;
+    }>("/api/admin/hotspots");
+  },
   retryGrievanceAi(code: string) {
     return request<{ grievance: GrievanceItem; pipeline: Record<string, unknown> }>(
       `/api/grievances/${encodeURIComponent(code)}/retry-ai`,

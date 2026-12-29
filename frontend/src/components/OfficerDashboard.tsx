@@ -104,6 +104,7 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
     }>;
   } | null>(null);
   const [policyMsg, setPolicyMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [hotspots, setHotspots] = useState<Awaited<ReturnType<typeof api.getHotspots>> | null>(null);
 
   const [filter, setFilter] = useState<"ALL" | "SENSITIVE" | "ESCALATED" | "REOPENED">("ALL");
   const [deptFilter, setDeptFilter] = useState<string>("");
@@ -122,7 +123,7 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
   async function loadCore() {
     setLoading(true);
     try {
-      const [s, list, incs] = await Promise.all([
+      const [s, list, incs, hs] = await Promise.all([
         api.dashboardStats(),
         api.listGrievances(
           activeNav === "OVERVIEW"
@@ -134,10 +135,12 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
               }
         ),
         api.listIncidents(),
+        api.getHotspots().catch(() => null),
       ]);
       setStats(s);
       setItems(list);
       setIncidents(incs);
+      if (hs) setHotspots(hs);
     } catch (err) {
       console.error("Dashboard load error:", err);
       setToast({ kind: "error", text: "Could not load dashboard data. Please refresh." });
@@ -731,6 +734,57 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
             <h2 className="text-sm font-bold text-slate-800">{t(lang, "incidentsTab")}</h2>
             {incidentCards}
           </div>
+
+          {/* Extension 06: Recurring Hotspots & Possible Root Causes vs Single-Incident Clusters */}
+          {hotspots && (
+            <Card className="border-slate-200/70 shadow-sm">
+              <CardHeader className="pb-2.5">
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <TrendingUp className="h-4 w-4 text-orange-600" />
+                  Recurring Hotspots & Possible Root Causes
+                </CardTitle>
+                <p className="text-xs text-slate-500">{hotspots.summary}</p>
+              </CardHeader>
+              <CardContent className="space-y-3 text-xs">
+                {hotspots.recurring_hotspots.slice(0, 4).map((hs) => (
+                  <div key={hs.hotspot_id} className="space-y-1.5 rounded-xl bg-orange-50/70 p-3.5 ring-1 ring-orange-200/70">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-orange-950">
+                        {hs.locality}, {hs.taluka} · {hs.categories.join(" + ")}
+                      </span>
+                      <Badge variant="warning">
+                        {hs.episode_count} separate episodes · {hs.span_days}d span
+                      </Badge>
+                    </div>
+                    <p className="text-orange-900">{hs.possible_root_cause}</p>
+                    <p className="text-[11px] font-medium text-teal-900">
+                      Recommended: {hs.recommended_action}
+                    </p>
+                    <p className="text-[11px] text-slate-600">
+                      Cited: {hs.cited_cases.map((c) => `${c.id} (${c.date}, ${c.status})`).join(" · ")}
+                    </p>
+                    <p className="text-[10px] italic text-slate-500">{hs.uncertainty_note}</p>
+                  </div>
+                ))}
+
+                {hotspots.single_incident_clusters.length > 0 && (
+                  <div className="space-y-1.5 border-t border-slate-100 pt-2">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                      Single-Incident Duplicate Clusters (NOT recurring)
+                    </p>
+                    {hotspots.single_incident_clusters.slice(0, 2).map((sc, i) => (
+                      <div key={`${sc.taluka}-${i}`} className="rounded-xl bg-slate-50 p-3 text-[11px] text-slate-600">
+                        <span className="font-semibold text-slate-800">
+                          {sc.locality}, {sc.taluka} ({sc.report_count} reports in {sc.span_days}d):
+                        </span>{" "}
+                        {sc.explanation}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          )}
         </>
       )}
 
