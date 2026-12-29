@@ -5,7 +5,10 @@ import {
   AlertOctagon,
   Bot,
   Building2,
+  Camera,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Cpu,
   ExternalLink,
@@ -13,6 +16,7 @@ import {
   GitBranch,
   Inbox,
   Layers,
+  ListChecks,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
@@ -128,6 +132,9 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
   const [resolutionText, setResolutionText] = useState("");
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
   const [showManualAction, setShowManualAction] = useState(false);
+  const [showTasksPanel, setShowTasksPanel] = useState(false);
+  const [showPhotoPanel, setShowPhotoPanel] = useState(false);
+  const [showGpsFields, setShowGpsFields] = useState(false);
 
   async function loadCore() {
     setLoading(true);
@@ -213,6 +220,9 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
       setDetail(d);
       setLinkedTasks(tks);
       setVerifications(vers);
+      setShowTasksPanel(tks.length > 0);
+      setShowPhotoPanel(vers.length > 0);
+      setShowGpsFields(false);
       const options = TRANSITION_OPTIONS[d.grievance.status] || [];
       setNextStatus(options[0] || "IN_PROGRESS");
       // Option A: collapse manual form for Admin (Supervisor Override) and for routine RESOLUTION_SUBMITTED cases.
@@ -1468,310 +1478,368 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                   </div>
                 </div>
 
-                {/* Extension 03: Linked Department Tasks & Hand-off Loop Detector */}
-                <div className="space-y-2 rounded-xl bg-slate-50/70 p-3.5 ring-1 ring-slate-200/70">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-900">Linked Department Tasks ({linkedTasks.length})</span>
-                    {linkedTasks.length === 0 && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={async () => {
-                          try {
-                            await api.spawnBurstPipeTasks(detail.grievance.grievance_code);
-                            const tks = await api.listTasks(detail.grievance.grievance_code);
-                            setLinkedTasks(tks);
-                            setToast({ kind: "success", text: "Created 3 linked burst-pipe department tasks." });
-                          } catch {
-                            setToast({ kind: "error", text: "Could not create linked tasks." });
-                          }
-                        }}
-                        className="h-7 rounded-lg text-[11px]"
-                      >
-                        Spawn Burst-Pipe Tasks
-                      </Button>
+                {/* Extension 03: Linked Department Tasks (Collapsible) */}
+                <div className="rounded-2xl border border-slate-200/80 bg-white shadow-sm overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setShowTasksPanel((v) => !v)}
+                    className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left transition-colors hover:bg-slate-50"
+                  >
+                    <span className="flex items-center gap-2 font-semibold text-slate-900">
+                      <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-50 text-indigo-700">
+                        <ListChecks className="h-4 w-4" />
+                      </span>
+                      <span>
+                        Department Tasks
+                        <span className="ml-1.5 text-xs font-normal text-slate-500">
+                          {linkedTasks.length > 0 ? `${linkedTasks.length} linked` : "None yet"}
+                        </span>
+                      </span>
+                    </span>
+                    {showTasksPanel ? (
+                      <ChevronUp className="h-4 w-4 text-slate-400" />
+                    ) : (
+                      <ChevronDown className="h-4 w-4 text-slate-400" />
                     )}
-                  </div>
-                  {linkedTasks.length === 0 ? (
-                    <p className="text-[11px] text-slate-500">No multi-department sub-tasks yet.</p>
-                  ) : (
-                    <div className="space-y-2">
-                      {linkedTasks.map((tk) => (
-                        <div
-                          key={tk.id}
-                          className={`rounded-lg p-2.5 text-[11px] ${
-                            tk.loop_stopped
-                              ? "bg-red-50 ring-1 ring-red-200"
-                              : tk.status === "COMPLETED"
-                              ? "bg-emerald-50/70"
-                              : tk.status === "BLOCKED"
-                              ? "bg-amber-50/70"
-                              : "bg-white ring-1 ring-slate-200/70"
-                          }`}
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-1.5">
-                            <span className="font-semibold text-slate-900">{tk.title}</span>
-                            <Badge
-                              variant={
-                                tk.loop_stopped
-                                  ? "destructive"
-                                  : tk.status === "COMPLETED"
-                                  ? "success"
-                                  : tk.status === "BLOCKED"
-                                  ? "warning"
-                                  : "info"
+                  </button>
+
+                  {showTasksPanel && (
+                    <div className="space-y-3 border-t border-slate-100 px-4 py-3.5">
+                      {linkedTasks.length === 0 ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="text-xs text-slate-500">No multi-department tasks created yet.</p>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={async () => {
+                              try {
+                                await api.spawnBurstPipeTasks(detail.grievance.grievance_code);
+                                const tks = await api.listTasks(detail.grievance.grievance_code);
+                                setLinkedTasks(tks);
+                                setToast({ kind: "success", text: "Created 3 linked burst-pipe department tasks." });
+                              } catch {
+                                setToast({ kind: "error", text: "Could not create linked tasks." });
                               }
-                            >
-                              {tk.loop_stopped
-                                ? `LOOP STOPPED → ${tk.escalated_owner}`
-                                : tk.status === "BLOCKED"
-                                ? "BLOCKED (Waiting)"
-                                : tk.status}
-                            </Badge>
-                          </div>
-                          <p className="mt-0.5 text-slate-600">
-                            {tk.owner_name} ({tk.department_id || "—"})
-                            {tk.blocking_task_title ? ` · Waiting on: ${tk.blocking_task_title}` : ""}
-                          </p>
-                          <div className="mt-1.5 flex flex-wrap gap-1.5">
-                            {tk.status !== "COMPLETED" && !tk.loop_stopped && (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                disabled={tk.status === "BLOCKED"}
-                                onClick={async () => {
-                                  try {
-                                    const r = await api.updateTaskStatus(tk.id, "COMPLETED");
-                                    const tks = await api.listTasks(detail.grievance.grievance_code);
-                                    setLinkedTasks(tks);
-                                    setToast({
-                                      kind: "success",
-                                      text: r.unblocked_tasks?.length
-                                        ? `Task completed! Unblocked: ${r.unblocked_tasks.join(", ")}`
-                                        : "Task marked completed.",
-                                    });
-                                  } catch {
-                                    setToast({ kind: "error", text: "Task is blocked until prerequisite finishes." });
-                                  }
-                                }}
-                                className="h-6 rounded px-2 text-[10px]"
-                              >
-                                Complete
-                              </Button>
-                            )}
-                            {tk.status !== "COMPLETED" && !tk.loop_stopped && (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={async () => {
-                                  const target = tk.department_id === "D001" ? "D002" : "D001";
-                                  try {
-                                    const r = await api.transferTask(tk.id, target, "Reassign unchanged task", false);
-                                    const tks = await api.listTasks(detail.grievance.grievance_code);
-                                    setLinkedTasks(tks);
-                                    setToast({
-                                      kind: r.status === "LOOP_DETECTED_STOPPED" ? "error" : "success",
-                                      text: r.message || `Transferred to ${target}`,
-                                    });
-                                  } catch {
-                                    setToast({ kind: "error", text: "Transfer failed." });
-                                  }
-                                }}
-                                className="h-6 rounded px-2 text-[10px]"
-                              >
-                                Transfer ({tk.department_id === "D001" ? "→ D002" : "→ D001"})
-                              </Button>
-                            )}
-                          </div>
-                          {tk.transfer_history.length > 0 && (
-                            <p className="mt-1 text-[10px] text-slate-500">
-                              Transfers: {tk.transfer_history.map((h) => `${h.from_dept}→${h.to_dept}`).join(" , ")}
-                            </p>
-                          )}
+                            }}
+                            className="h-8 rounded-lg border-indigo-200 text-xs font-medium text-indigo-700 hover:bg-indigo-50"
+                          >
+                            Spawn Burst-Pipe Tasks
+                          </Button>
                         </div>
-                      ))}
+                      ) : (
+                        <div className="space-y-2.5">
+                          {linkedTasks.map((tk) => (
+                            <div
+                              key={tk.id}
+                              className={`rounded-xl p-3 text-xs ${
+                                tk.loop_stopped
+                                  ? "bg-red-50/80 ring-1 ring-red-200"
+                                  : tk.status === "COMPLETED"
+                                  ? "bg-emerald-50/70"
+                                  : tk.status === "BLOCKED"
+                                  ? "bg-amber-50/70"
+                                  : "bg-slate-50/80"
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                <span className="font-semibold text-slate-900">{tk.title}</span>
+                                <Badge
+                                  variant={
+                                    tk.loop_stopped
+                                      ? "destructive"
+                                      : tk.status === "COMPLETED"
+                                      ? "success"
+                                      : tk.status === "BLOCKED"
+                                      ? "warning"
+                                      : "info"
+                                  }
+                                >
+                                  {tk.loop_stopped
+                                    ? `LOOP → ${tk.escalated_owner}`
+                                    : tk.status === "BLOCKED"
+                                    ? "Waiting"
+                                    : tk.status}
+                                </Badge>
+                              </div>
+                              <p className="mt-1 text-[11px] text-slate-600">
+                                {tk.owner_name} ({tk.department_id || "—"})
+                                {tk.blocking_task_title ? ` · Needs: ${tk.blocking_task_title}` : ""}
+                              </p>
+                              {tk.status !== "COMPLETED" && !tk.loop_stopped && (
+                                <div className="mt-2 flex flex-wrap gap-1.5">
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={tk.status === "BLOCKED"}
+                                    onClick={async () => {
+                                      try {
+                                        const r = await api.updateTaskStatus(tk.id, "COMPLETED");
+                                        const tks = await api.listTasks(detail.grievance.grievance_code);
+                                        setLinkedTasks(tks);
+                                        setToast({
+                                          kind: "success",
+                                          text: r.unblocked_tasks?.length
+                                            ? `Task completed! Unblocked: ${r.unblocked_tasks.join(", ")}`
+                                            : "Task marked completed.",
+                                        });
+                                      } catch {
+                                        setToast({ kind: "error", text: "Task is blocked until prerequisite finishes." });
+                                      }
+                                    }}
+                                    className="h-7 rounded-lg bg-white px-2.5 text-[11px]"
+                                  >
+                                    Complete
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={async () => {
+                                      const target = tk.department_id === "D001" ? "D002" : "D001";
+                                      try {
+                                        const r = await api.transferTask(tk.id, target, "Reassign unchanged task", false);
+                                        const tks = await api.listTasks(detail.grievance.grievance_code);
+                                        setLinkedTasks(tks);
+                                        setToast({
+                                          kind: r.status === "LOOP_DETECTED_STOPPED" ? "error" : "success",
+                                          text: r.message || `Transferred to ${target}`,
+                                        });
+                                      } catch {
+                                        setToast({ kind: "error", text: "Transfer failed." });
+                                      }
+                                    }}
+                                    className="h-7 rounded-lg bg-white px-2.5 text-[11px]"
+                                  >
+                                    Transfer {tk.department_id === "D001" ? "→ D002" : "→ D001"}
+                                  </Button>
+                                </div>
+                              )}
+                              {tk.transfer_history.length > 0 && (
+                                <p className="mt-1.5 text-[10px] text-slate-500">
+                                  History: {tk.transfer_history.map((h) => `${h.from_dept}→${h.to_dept}`).join(" , ")}
+                                </p>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
 
-                {/* Extension 04: Field Verification & Anti-Spoofing */}
-                <div className="space-y-2.5 rounded-xl bg-slate-50/70 p-3.5 ring-1 ring-slate-200/70">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-900">
-                      Field Verification & Anti-Spoofing ({verifications.length})
-                    </span>
-                    <Badge variant="outline" className="text-[10px]">
-                      Human review required
-                    </Badge>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-[11px]">
-                    <label className="space-y-1">
-                      <span className="font-medium text-slate-700">Before photo</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        onChange={(e) => setBeforeFile(e.target.files?.[0] || null)}
-                        className="block w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10px]"
-                      />
-                    </label>
-                    <label className="space-y-1">
-                      <span className="font-medium text-slate-700">After photo</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        onChange={(e) => setAfterFile(e.target.files?.[0] || null)}
-                        className="block w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10px]"
-                      />
-                    </label>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 text-[10px]">
-                    <input
-                      type="text"
-                      value={beforeLat}
-                      onChange={(e) => setBeforeLat(e.target.value)}
-                      placeholder="Before lat (opt)"
-                      className="rounded-lg border border-slate-200 bg-white px-2 py-1"
-                    />
-                    <input
-                      type="text"
-                      value={beforeLon}
-                      onChange={(e) => setBeforeLon(e.target.value)}
-                      placeholder="Before lon (opt)"
-                      className="rounded-lg border border-slate-200 bg-white px-2 py-1"
-                    />
-                    <input
-                      type="text"
-                      value={afterLat}
-                      onChange={(e) => setAfterLat(e.target.value)}
-                      placeholder="After lat (opt)"
-                      className="rounded-lg border border-slate-200 bg-white px-2 py-1"
-                    />
-                    <input
-                      type="text"
-                      value={afterLon}
-                      onChange={(e) => setAfterLon(e.target.value)}
-                      placeholder="After lon (opt)"
-                      className="rounded-lg border border-slate-200 bg-white px-2 py-1"
-                    />
-                  </div>
-
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={!beforeFile || !afterFile || verifyingPhotos}
-                    onClick={async () => {
-                      if (!beforeFile || !afterFile || !detail) return;
-                      setVerifyingPhotos(true);
-                      const readB64 = (file: File) =>
-                        new Promise<string>((resolve, reject) => {
-                          const reader = new FileReader();
-                          reader.onload = () => resolve(String(reader.result || ""));
-                          reader.onerror = () => reject(new Error("Could not read file"));
-                          reader.readAsDataURL(file);
-                        });
-                      try {
-                        const [b64Before, b64After] = await Promise.all([
-                          readB64(beforeFile),
-                          readB64(afterFile),
-                        ]);
-                        const beforeGps =
-                          beforeLat.trim() && beforeLon.trim()
-                            ? { lat: Number(beforeLat), lon: Number(beforeLon) }
-                            : null;
-                        const afterGps =
-                          afterLat.trim() && afterLon.trim()
-                            ? { lat: Number(afterLat), lon: Number(afterLon) }
-                            : null;
-                        await api.verifyRepair(detail.grievance.grievance_code, {
-                          before_image_b64: b64Before,
-                          after_image_b64: b64After,
-                          before_filename: beforeFile.name,
-                          after_filename: afterFile.name,
-                          before_gps: beforeGps,
-                          after_gps: afterGps,
-                        });
-                        const vers = await api.listVerifications(detail.grievance.grievance_code);
-                        setVerifications(vers);
-                        setToast({ kind: "success", text: "Repair photos analyzed (human review required)." });
-                      } catch (err) {
-                        const msg = err instanceof Error ? err.message : "Could not inspect uploaded photos.";
-                        console.error("Photo verification error:", err);
-                        setToast({
-                          kind: "error",
-                          text: msg.includes("404") || msg.toLowerCase().includes("not found")
-                            ? "Backend is still deploying or endpoint not ready yet. Please retry in a minute."
-                            : msg || "Could not inspect uploaded photos.",
-                        });
-                      } finally {
-                        setVerifyingPhotos(false);
-                      }
-                    }}
-                    className="h-7 rounded-lg text-[11px]"
+                {/* Extension 04: Field Photo Verification (Collapsible & Clean) */}
+                <div className="rounded-2xl border border-slate-200/80 bg-white shadow-sm overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setShowPhotoPanel((v) => !v)}
+                    className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left transition-colors hover:bg-slate-50"
                   >
-                    {verifyingPhotos ? "Checking..." : "Verify Repair Photos"}
-                  </Button>
+                    <span className="flex items-center gap-2 font-semibold text-slate-900">
+                      <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-teal-50 text-teal-700">
+                        <Camera className="h-4 w-4" />
+                      </span>
+                      <span>
+                        Photo Verification
+                        <span className="ml-1.5 text-xs font-normal text-slate-500">
+                          {verifications.length > 0 ? `${verifications.length} checked` : "Check repair proof"}
+                        </span>
+                      </span>
+                    </span>
+                    {showPhotoPanel ? (
+                      <ChevronUp className="h-4 w-4 text-slate-400" />
+                    ) : (
+                      <ChevronDown className="h-4 w-4 text-slate-400" />
+                    )}
+                  </button>
 
-                  <p className="text-[10px] italic text-slate-500">
-                    AI assessment alone cannot prove that a repair happened — human reviewer approval required.
-                  </p>
+                  {showPhotoPanel && (
+                    <div className="space-y-3 border-t border-slate-100 px-4 py-3.5">
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                        <label className="flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-slate-300 bg-slate-50/60 px-3 py-3 text-center transition-colors hover:border-indigo-400 hover:bg-indigo-50/30">
+                          <span className="text-xs font-semibold text-slate-700">Before photo</span>
+                          <span className="max-w-full truncate text-[11px] text-slate-500">
+                            {beforeFile ? beforeFile.name : "Click to choose image"}
+                          </span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            onChange={(e) => setBeforeFile(e.target.files?.[0] || null)}
+                            className="sr-only"
+                          />
+                        </label>
+                        <label className="flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-slate-300 bg-slate-50/60 px-3 py-3 text-center transition-colors hover:border-teal-400 hover:bg-teal-50/30">
+                          <span className="text-xs font-semibold text-slate-700">After photo</span>
+                          <span className="max-w-full truncate text-[11px] text-slate-500">
+                            {afterFile ? afterFile.name : "Click to choose image"}
+                          </span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            onChange={(e) => setAfterFile(e.target.files?.[0] || null)}
+                            className="sr-only"
+                          />
+                        </label>
+                      </div>
 
-                  {verifications.length > 0 && (
-                    <div className="space-y-2">
-                      {verifications.map((v) => (
-                        <div
-                          key={v.id}
-                          className={`space-y-1.5 rounded-lg p-2.5 text-[11px] ${
-                            v.verdict === "SUSPICIOUS_HUMAN_REVIEW"
-                              ? "bg-red-50 ring-1 ring-red-200"
-                              : v.verdict === "NEEDS_MORE_EVIDENCE"
-                              ? "bg-amber-50 ring-1 ring-amber-200"
-                              : "bg-emerald-50/70 ring-1 ring-emerald-200"
-                          }`}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowGpsFields((v) => !v)}
+                          className="text-[11px] font-medium text-indigo-700 hover:underline"
                         >
-                          <div className="flex flex-wrap items-center justify-between gap-1.5">
-                            <span className="font-mono text-[10px] text-slate-600">
-                              #{v.before_sha256} → #{v.after_sha256}
-                            </span>
-                            <Badge
-                              variant={
-                                v.verdict === "SUSPICIOUS_HUMAN_REVIEW"
-                                  ? "destructive"
-                                  : v.verdict === "NEEDS_MORE_EVIDENCE"
-                                  ? "warning"
-                                  : "success"
-                              }
-                            >
-                              {v.verdict}
-                            </Badge>
-                          </div>
-                          {v.matched.length > 0 && (
-                            <div className="space-y-0.5 text-emerald-900">
-                              <p className="font-semibold">Matched</p>
-                              {v.matched.map((m, i) => (
-                                <p key={`m-${i}`}>• {m}</p>
-                              ))}
-                            </div>
-                          )}
-                          {v.suspicious.length > 0 && (
-                            <div className="space-y-0.5 text-red-900">
-                              <p className="font-semibold">Suspicious</p>
-                              {v.suspicious.map((s, i) => (
-                                <p key={`s-${i}`}>• {s}</p>
-                              ))}
-                            </div>
-                          )}
-                          {v.uncertain.length > 0 && (
-                            <div className="space-y-0.5 text-amber-900">
-                              <p className="font-semibold">Uncertain (need more evidence)</p>
-                              {v.uncertain.map((u, i) => (
-                                <p key={`u-${i}`}>• {u}</p>
-                              ))}
-                            </div>
-                          )}
+                          {showGpsFields ? "Hide GPS coordinates" : "+ Add GPS coordinates (optional)"}
+                        </button>
+                        <Button
+                          size="sm"
+                          disabled={!beforeFile || !afterFile || verifyingPhotos}
+                          onClick={async () => {
+                            if (!beforeFile || !afterFile || !detail) return;
+                            setVerifyingPhotos(true);
+                            const readB64 = (file: File) =>
+                              new Promise<string>((resolve, reject) => {
+                                const reader = new FileReader();
+                                reader.onload = () => resolve(String(reader.result || ""));
+                                reader.onerror = () => reject(new Error("Could not read file"));
+                                reader.readAsDataURL(file);
+                              });
+                            try {
+                              const [b64Before, b64After] = await Promise.all([
+                                readB64(beforeFile),
+                                readB64(afterFile),
+                              ]);
+                              const beforeGps =
+                                beforeLat.trim() && beforeLon.trim()
+                                  ? { lat: Number(beforeLat), lon: Number(beforeLon) }
+                                  : null;
+                              const afterGps =
+                                afterLat.trim() && afterLon.trim()
+                                  ? { lat: Number(afterLat), lon: Number(afterLon) }
+                                  : null;
+                              await api.verifyRepair(detail.grievance.grievance_code, {
+                                before_image_b64: b64Before,
+                                after_image_b64: b64After,
+                                before_filename: beforeFile.name,
+                                after_filename: afterFile.name,
+                                before_gps: beforeGps,
+                                after_gps: afterGps,
+                              });
+                              const vers = await api.listVerifications(detail.grievance.grievance_code);
+                              setVerifications(vers);
+                              setToast({ kind: "success", text: "Repair photos analyzed (human review required)." });
+                            } catch (err) {
+                              const msg = err instanceof Error ? err.message : "Could not inspect uploaded photos.";
+                              console.error("Photo verification error:", err);
+                              setToast({
+                                kind: "error",
+                                text:
+                                  msg.includes("404") || msg.toLowerCase().includes("not found")
+                                    ? "Backend is still deploying or endpoint not ready yet. Please retry in a minute."
+                                    : msg || "Could not inspect uploaded photos.",
+                              });
+                            } finally {
+                              setVerifyingPhotos(false);
+                            }
+                          }}
+                          className="h-8 rounded-lg bg-teal-700 px-3.5 text-xs font-semibold text-white hover:bg-teal-800"
+                        >
+                          {verifyingPhotos ? "Checking..." : "Verify Photos"}
+                        </Button>
+                      </div>
+
+                      {showGpsFields && (
+                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 text-[11px]">
+                          <input
+                            type="text"
+                            value={beforeLat}
+                            onChange={(e) => setBeforeLat(e.target.value)}
+                            placeholder="Before lat"
+                            className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5"
+                          />
+                          <input
+                            type="text"
+                            value={beforeLon}
+                            onChange={(e) => setBeforeLon(e.target.value)}
+                            placeholder="Before lon"
+                            className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5"
+                          />
+                          <input
+                            type="text"
+                            value={afterLat}
+                            onChange={(e) => setAfterLat(e.target.value)}
+                            placeholder="After lat"
+                            className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5"
+                          />
+                          <input
+                            type="text"
+                            value={afterLon}
+                            onChange={(e) => setAfterLon(e.target.value)}
+                            placeholder="After lon"
+                            className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5"
+                          />
                         </div>
-                      ))}
+                      )}
+
+                      <p className="text-[11px] text-slate-400">
+                        AI checks assist review only — a human officer must approve every repair.
+                      </p>
+
+                      {verifications.length > 0 && (
+                        <div className="space-y-2 pt-1">
+                          {verifications.map((v) => (
+                            <div
+                              key={v.id}
+                              className={`space-y-2 rounded-xl p-3 text-xs ${
+                                v.verdict === "SUSPICIOUS_HUMAN_REVIEW"
+                                  ? "bg-red-50/80 ring-1 ring-red-200"
+                                  : v.verdict === "NEEDS_MORE_EVIDENCE"
+                                  ? "bg-amber-50/80 ring-1 ring-amber-200"
+                                  : "bg-emerald-50/80 ring-1 ring-emerald-200"
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                <span className="font-mono text-[10px] text-slate-500">
+                                  #{v.before_sha256} → #{v.after_sha256}
+                                </span>
+                                <Badge
+                                  variant={
+                                    v.verdict === "SUSPICIOUS_HUMAN_REVIEW"
+                                      ? "destructive"
+                                      : v.verdict === "NEEDS_MORE_EVIDENCE"
+                                      ? "warning"
+                                      : "success"
+                                  }
+                                >
+                                  {v.verdict === "SUSPICIOUS_HUMAN_REVIEW"
+                                    ? "Suspicious"
+                                    : v.verdict === "NEEDS_MORE_EVIDENCE"
+                                    ? "Uncertain"
+                                    : "Matched"}
+                                </Badge>
+                              </div>
+                              {v.matched.length > 0 && (
+                                <div className="space-y-0.5 text-[11px] text-emerald-900">
+                                  {v.matched.map((m, i) => (
+                                    <p key={`m-${i}`}>✓ {m}</p>
+                                  ))}
+                                </div>
+                              )}
+                              {v.suspicious.length > 0 && (
+                                <div className="space-y-0.5 text-[11px] text-red-900">
+                                  {v.suspicious.map((s, i) => (
+                                    <p key={`s-${i}`}>! {s}</p>
+                                  ))}
+                                </div>
+                              )}
+                              {v.uncertain.length > 0 && (
+                                <div className="space-y-0.5 text-[11px] text-amber-900">
+                                  {v.uncertain.map((u, i) => (
+                                    <p key={`u-${i}`}>? {u}</p>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
