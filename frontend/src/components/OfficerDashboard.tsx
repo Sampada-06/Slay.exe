@@ -1695,8 +1695,15 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                         const vers = await api.listVerifications(detail.grievance.grievance_code);
                         setVerifications(vers);
                         setToast({ kind: "success", text: "Repair photos analyzed (human review required)." });
-                      } catch {
-                        setToast({ kind: "error", text: "Could not inspect uploaded photos." });
+                      } catch (err) {
+                        const msg = err instanceof Error ? err.message : "Could not inspect uploaded photos.";
+                        console.error("Photo verification error:", err);
+                        setToast({
+                          kind: "error",
+                          text: msg.includes("404") || msg.toLowerCase().includes("not found")
+                            ? "Backend is still deploying or endpoint not ready yet. Please retry in a minute."
+                            : msg || "Could not inspect uploaded photos.",
+                        });
                       } finally {
                         setVerifyingPhotos(false);
                       }
