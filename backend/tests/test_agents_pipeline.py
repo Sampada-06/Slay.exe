@@ -604,7 +604,7 @@ def test_scenario_c_three_reporters_grouped_and_pre_breach_escalation(tmp_path: 
             db.execute(
                 select(AuditLog).where(
                     AuditLog.grievance_id == target.id,
-                    AuditLog.action == "pre_breach_sla_escalation",
+                    AuditLog.action.like("escalated_level_%"),
                 )
             )
             .scalars()
@@ -617,7 +617,7 @@ def test_scenario_c_three_reporters_grouped_and_pre_breach_escalation(tmp_path: 
                 select(Notification).where(
                     Notification.grievance_id == target.id,
                     Notification.channel == "mock_webhook",
-                    Notification.message.contains("grievance.pre_breach_escalation"),
+                    Notification.message.contains("grievance.escalated_level"),
                 )
             )
             .scalars()
