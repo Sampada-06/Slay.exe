@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     # Vector store
     chroma_dir: str = str(PROJECT_ROOT / "data" / "chroma")
     embedding_model: str = "gemini:gemini-embedding-001"
+    auto_build_vector_store: bool = False
 
     # Langfuse
     langfuse_public_key: str = ""

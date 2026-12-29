@@ -6,7 +6,6 @@ services:
     buildCommand: pip install -r backend/requirements.render.txt
     startCommand: >-
       python scripts/import_data.py &&
-      python scripts/build_vector_store.py &&
       uvicorn backend.app.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
     envVars:
@@ -16,6 +15,8 @@ services:
         value: "3.11.9"
       - key: EMBEDDING_MODEL
         value: gemini:gemini-embedding-001
+      - key: AUTO_BUILD_VECTOR_STORE
+        value: "1"
       - key: LLM_PRIMARY
         value: gemini:gemini-2.5-flash
       - key: LLM_SECONDARY

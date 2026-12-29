@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+import logging
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, status
@@ -25,20 +26,52 @@ from backend.app.services.observability import (
     redact_pii,
 )
 from backend.app.services.seed_users import seed_default_users
+from backend.app.services.vector_store import get_or_create_history_collection
+
+logger = logging.getLogger("complain_solver.main")
+
+
+def _get_vector_store_count() -> int:
+    try:
+        collection, _, _ = get_or_create_history_collection()
+        return int(collection.count())
+    except Exception:
+        return 0
+
+
+def _ensure_vector_store_in_background() -> None:
+    try:
+        existing = _get_vector_store_count()
+        if existing >= 800:
+            logger.info("vector_store_already_ready rows=%d", existing)
+            return
+        logger.info("vector_store_background_build_started existing_rows=%d", existing)
+        from scripts.build_vector_store import build_vector_store
+
+        report = build_vector_store()
+        logger.info("vector_store_background_build_done total_rows=%s", report.get("total_rows"))
+    except Exception as exc:
+        logger.warning("vector_store_background_build_failed err=%s", exc)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    settings = get_settings()
     init_db()
     with SessionLocal() as db:
         seed_default_users(db)
     sla_task = asyncio.create_task(sla_escalation_loop(interval_seconds=60.0))
+    vec_task = None
+    if settings.auto_build_vector_store:
+        vec_task = asyncio.create_task(asyncio.to_thread(_ensure_vector_store_in_background))
     yield
     sla_task.cancel()
     try:
         await sla_task
     except asyncio.CancelledError:
         pass
+    if vec_task is not None and not vec_task.done():
+        vec_task.cancel()
     lf = get_langfuse_client()
     if lf is not None:
         try:
@@ -86,10 +119,13 @@ def health(db: Session = Depends(get_db)) -> dict[str, Any]:
     except Exception:
         db_ok = False
 
+    vec_rows = _get_vector_store_count()
     return {
         "status": "ok" if db_ok else "degraded",
         "app_env": settings.app_env,
         "database_ok": db_ok,
+        "vector_store_rows": vec_rows,
+        "vector_store_ready": vec_rows >= 800,
         "langfuse_configured": is_langfuse_configured(settings),
         "llm_chain": [
             spec
