@@ -106,11 +106,15 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
     try {
       const [s, list, incs] = await Promise.all([
         api.dashboardStats(),
-        api.listGrievances({
-          sensitive: filter === "SENSITIVE" ? true : undefined,
-          status: filter === "ESCALATED" ? "ESCALATED" : filter === "REOPENED" ? "REOPENED" : undefined,
-          department_id: isAdmin && deptFilter ? deptFilter : undefined,
-        }),
+        api.listGrievances(
+          activeNav === "OVERVIEW"
+            ? undefined
+            : {
+                sensitive: filter === "SENSITIVE" ? true : undefined,
+                status: filter === "ESCALATED" ? "ESCALATED" : filter === "REOPENED" ? "REOPENED" : undefined,
+                department_id: isAdmin && deptFilter ? deptFilter : undefined,
+              }
+        ),
         api.listIncidents(),
       ]);
       setStats(s);
@@ -162,7 +166,21 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
 
   useEffect(() => {
     loadCore();
-  }, [filter, deptFilter, user.id]);
+  }, [filter, deptFilter, user.id, activeNav]);
+
+  useEffect(() => {
+    const onFocus = () => {
+      if (document.visibilityState === "visible") {
+        loadCore();
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
+    };
+  }, [filter, deptFilter, user.id, isAdmin, activeNav]);
 
   useEffect(() => {
     loadAdminExtras();
@@ -494,7 +512,7 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                 {user.department_name || user.department_id || "Assigned Department"}
               </h1>
               <p className="text-xs text-slate-500">
-                Department queue — update status, resolve, or escalate assigned cases.
+                Showing only {user.department_name || user.department_id} cases. Other departments appear in Admin.
               </p>
             </div>
           </div>
@@ -562,19 +580,54 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
             </CardContent>
           </Card>
 
-          {/* Incident Groups summary on Admin Overview */}
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-bold text-slate-800">{t(lang, "incidentsTab")}</h2>
+          {/* Admin-only: Recent Grievances across all departments (so new submissions appear immediately) */}
+          <Card className="border-slate-200/70 shadow-sm">
+            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 pb-3">
+              <CardTitle className="flex items-center gap-2 text-base">
+                <Activity className="h-4 w-4 text-indigo-700" />
+                Recent Grievances
+              </CardTitle>
               <Button
                 size="sm"
                 variant="outline"
                 onClick={() => onNavigate("QUEUE")}
                 className="h-8 rounded-lg text-xs"
               >
-                View All Grievances
+                View All Grievances ({stats?.total_grievances ?? items.length})
               </Button>
-            </div>
+            </CardHeader>
+            <CardContent className="space-y-2 text-xs">
+              {loading && items.length === 0 ? (
+                <CardSkeleton rows={3} />
+              ) : items.length === 0 ? (
+                <p className="py-4 text-center text-slate-500">No grievances submitted yet.</p>
+              ) : (
+                items.slice(0, 5).map((g) => (
+                  <div
+                    key={g.grievance_code}
+                    onClick={() => loadDetail(g.grievance_code)}
+                    className="flex cursor-pointer flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50/80 p-3 transition-colors hover:bg-indigo-50/50"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="line-clamp-1 font-semibold text-slate-900">
+                        {g.ai_summary || g.complaint_text}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-slate-500">
+                        <span className="font-mono">{g.grievance_code}</span> ·{" "}
+                        {g.department_name || g.department_id || "Human Triage"} ·{" "}
+                        {g.broad_location_taluka || "Unknown taluka"}
+                      </p>
+                    </div>
+                    <Badge variant={statusBadgeVariant(g.status)}>{g.status}</Badge>
+                  </div>
+                ))
+              )}
+            </CardContent>
+          </Card>
+
+          {/* Incident Groups summary on Admin Overview */}
+          <div className="space-y-3">
+            <h2 className="text-sm font-bold text-slate-800">{t(lang, "incidentsTab")}</h2>
             {incidentCards}
           </div>
         </>

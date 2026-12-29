@@ -146,7 +146,7 @@ export function LoginView({ onLogin, lang, onLangChange }: LoginViewProps) {
               <div className="mt-2.5 flex flex-wrap gap-2">
                 {[
                   { label: "Citizen", num: "9000000001" },
-                  { label: "Officer", num: "9000000002" },
+                  { label: "Officer (Public Works)", num: "9000000002" },
                   { label: "Admin", num: "9000000003" },
                 ].map((acc) => (
                   <button
