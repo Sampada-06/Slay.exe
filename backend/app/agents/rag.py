@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from backend.app.agents.guardrails import InjectionReport, scan_rag_hits
 from backend.app.services.vector_store import query_history_collection
 
 
@@ -17,6 +18,7 @@ class RAGResult:
     dev_english_only: bool = False
     embedding_failed: bool = False
     filter_applied: str = "unfiltered"
+    injection_reports: list[InjectionReport] = field(default_factory=list)
 
 
 def retrieve_similar_cases(
@@ -79,6 +81,9 @@ def retrieve_similar_cases(
             filter_applied=filter_label,
         )
 
+    # Extension 02: scan retrieved history rows for indirect prompt injection & neutralize unsafe text
+    injection_reports = scan_rag_hits(hits)
+
     top = hits[0]
     resolved_count = sum(1 for h in hits if h["metadata"].get("resolution_text"))
     categories = sorted({h["metadata"].get("category", "Unknown") for h in hits})
@@ -88,6 +93,11 @@ def retrieve_similar_cases(
         f"(top match {top['id']} at cosine similarity {top['similarity']:.2f}; "
         f"{resolved_count}/{len(hits)} have recorded resolutions; categories: {', '.join(categories[:3])})."
     )
+    if injection_reports:
+        rationale += (
+            f" Security note: neutralized {len(injection_reports)} retrieved case(s) "
+            "containing untrusted instruction-like text."
+        )
     return RAGResult(
         similar_cases=hits,
         evidence_rationale=rationale,
@@ -96,4 +106,5 @@ def retrieve_similar_cases(
         dev_english_only=top["dev_english_only"],
         embedding_failed=False,
         filter_applied=filter_label,
+        injection_reports=injection_reports,
     )

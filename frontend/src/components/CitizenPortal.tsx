@@ -63,6 +63,7 @@ const QUICK_SUGGESTIONS = [
 ];
 
 const PIPELINE_STEPS = [
+  { key: "guardrails", label: "Security Guardrails", icon: ShieldAlert },
   { key: "intake", label: "Intake", icon: MessageSquareText },
   { key: "rag", label: "Memory / RAG", icon: Database },
   { key: "duplicate", label: "Duplicate check", icon: Layers },

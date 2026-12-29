@@ -20,6 +20,7 @@ from backend.app.agents.action import (
     transition_grievance_status,
 )
 from backend.app.agents.graph import run_grievance_pipeline
+from backend.app.agents.guardrails import mask_identity_in_text
 from backend.app.agents.intake import run_intake_turn
 from backend.app.api.auth import get_current_user
 from backend.app.core.config import get_settings
@@ -123,11 +124,37 @@ def _serialize_grievance(g: Grievance, db: Session) -> dict[str, Any]:
         if dept is not None:
             department_name = dept.department_name
     awaiting_human_review, review_status_label = _compute_review_status_label(g)
+    sec_audits = (
+        db.execute(
+            select(AuditLog).where(
+                AuditLog.grievance_id == g.id,
+                AuditLog.action == "security_prompt_injection_blocked",
+            )
+        )
+        .scalars()
+        .all()
+    )
+    security_alerts = [
+        {
+            "source": (a.metadata_json or {}).get("source", "complaint_text"),
+            "risk_level": (a.metadata_json or {}).get("risk_level", "HIGH"),
+            "categories": (a.metadata_json or {}).get("categories", []),
+            "blocked_actions": (a.metadata_json or {}).get("blocked_actions", []),
+            "matched_rule_ids": (a.metadata_json or {}).get("matched_rule_ids", []),
+            "reasoning": a.reasoning,
+            "timestamp": a.timestamp.isoformat(),
+        }
+        for a in sec_audits
+    ]
+    # Protect identity details in UI/API (always mask phones/Aadhaar/PAN/emails; hide citizen_id for identity_hiding cases)
+    safe_complaint_text = mask_identity_in_text(g.complaint_text)
+    safe_ai_summary = mask_identity_in_text(g.ai_summary) if g.ai_summary else None
+    exposed_citizen_id = None if g.identity_hiding else g.citizen_id
     return {
         "id": g.id,
         "grievance_code": g.grievance_code,
-        "citizen_id": g.citizen_id,
-        "complaint_text": g.complaint_text,
+        "citizen_id": exposed_citizen_id,
+        "complaint_text": safe_complaint_text,
         "language": g.language,
         "category_id": g.category_id,
         "department_id": g.department_id,
@@ -142,9 +169,11 @@ def _serialize_grievance(g: Grievance, db: Session) -> dict[str, Any]:
         "urgency": g.urgency,
         "sensitive": g.sensitive,
         "identity_hiding": g.identity_hiding,
+        "security_flagged": len(security_alerts) > 0,
+        "security_alerts": security_alerts,
         "ai_status": g.ai_status,
         "sentiment": g.sentiment,
-        "ai_summary": g.ai_summary,
+        "ai_summary": safe_ai_summary,
         "draft_resolution": g.draft_resolution,
         "resolution_text": g.resolution_text,
         "confidence": g.confidence,

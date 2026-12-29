@@ -65,6 +65,16 @@ export interface GrievanceItem {
   urgency: string | null;
   sensitive: boolean;
   identity_hiding: boolean;
+  security_flagged?: boolean;
+  security_alerts?: Array<{
+    source: string;
+    risk_level: string;
+    categories: string[];
+    blocked_actions: string[];
+    matched_rule_ids: string[];
+    reasoning: string;
+    timestamp: string;
+  }>;
   ai_status: string;
   sentiment: string | null;
   ai_summary: string | null;

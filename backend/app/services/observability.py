@@ -15,6 +15,8 @@ from backend.app.core.config import Settings, get_settings
 logger = logging.getLogger("complain_solver.observability")
 
 _PHONE_RE = re.compile(r"(?<!\d)(?:\+91[\s-]?)?[6-9]\d{9}(?!\d)")
+_AADHAAR_RE = re.compile(r"(?<!\d)\d{4}[\s-]?\d{4}[\s-]?\d{4}(?!\d)")
+_PAN_RE = re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b")
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _OTP_RE = re.compile(r"(?i)\b(otp|passcode|pin|password|pwd|secret|token)\b(\s*[:=]\s*|\s+is\s+|\s+)([^\s,;]+)")
 _BEARER_RE = re.compile(r"(?i)bearer\s+[A-Za-z0-9\-._~+/]+=*")
@@ -44,7 +46,9 @@ def redact_pii(data: Any) -> Any:
     if isinstance(data, str):
         text = _BEARER_RE.sub("Bearer [REDACTED]", data)
         text = _OTP_RE.sub(r"\1\2[REDACTED]", text)
+        text = _AADHAAR_RE.sub("[REDACTED_ID]", text)
         text = _PHONE_RE.sub("[REDACTED_PHONE]", text)
+        text = _PAN_RE.sub("[REDACTED_PAN]", text)
         text = _EMAIL_RE.sub("[REDACTED_EMAIL]", text)
         text = _USER_REF_RE.sub("[REDACTED_USER]", text)
         return text

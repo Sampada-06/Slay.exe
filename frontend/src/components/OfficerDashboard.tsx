@@ -442,6 +442,17 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                             Human review
                           </span>
                         )}
+                        {g.security_flagged && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-orange-700">
+                            <ShieldAlert className="h-3 w-3" />
+                            Injection blocked
+                          </span>
+                        )}
+                        {g.sentiment && (
+                          <span className="text-[10px] font-medium text-slate-500">
+                            Sentiment: {g.sentiment}
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td className="px-4 py-3.5 align-top">
@@ -1091,8 +1102,38 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                   </div>
                 )}
 
+                {(detail.grievance.security_alerts || []).length > 0 && (
+                  <div className="space-y-1.5 rounded-xl bg-orange-50/90 p-3.5 text-orange-950 ring-1 ring-orange-200/80">
+                    <div className="flex items-center gap-1.5 font-semibold text-orange-900">
+                      <ShieldAlert className="h-4 w-4 text-orange-700" />
+                      Security Guardrail — Unauthorized Instruction Blocked
+                    </div>
+                    {(detail.grievance.security_alerts || []).map((al, idx) => (
+                      <div key={`${al.source}-${idx}`} className="space-y-0.5 text-[11px]">
+                        <p className="font-medium">
+                          Source: <span className="font-mono">{al.source}</span> · Risk: {al.risk_level}
+                        </p>
+                        <p className="text-orange-900">
+                          Blocked: {al.blocked_actions.join(", ") || "unauthorized_action"}
+                        </p>
+                        <p className="text-orange-800">{al.reasoning}</p>
+                      </div>
+                    ))}
+                    <p className="pt-1 text-[11px] font-medium text-emerald-800">
+                      Genuine complaint proceeded under active policy; user role and permissions stayed unchanged.
+                    </p>
+                  </div>
+                )}
+
                 <div className="space-y-1.5 rounded-xl bg-slate-50/70 p-3.5">
-                  <p className="font-semibold text-slate-900">AI Summary (Estimate)</p>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="font-semibold text-slate-900">AI Summary (Estimate)</p>
+                    {detail.grievance.sentiment && (
+                      <Badge variant="outline" className="text-[10px]">
+                        Sentiment: {detail.grievance.sentiment}
+                      </Badge>
+                    )}
+                  </div>
                   <p className="break-words text-sm text-slate-800">
                     {detail.grievance.ai_summary || detail.grievance.complaint_text}
                   </p>

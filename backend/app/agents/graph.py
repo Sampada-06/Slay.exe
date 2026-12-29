@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from backend.app.agents.action import execute_actions, write_ai_audit_log
 from backend.app.agents.duplicate import DuplicateResult, detect_and_group_duplicates
+from backend.app.agents.guardrails import InjectionReport, detect_prompt_injection
 from backend.app.agents.intake import IntakeDraft, run_intake_turn
 from backend.app.agents.policy import PolicyEvaluation, evaluate_policy
 from backend.app.agents.predictive import PredictiveResult, predict_sla_breach_risk
@@ -44,6 +45,7 @@ class PipelineState(TypedDict, total=False):
     trace_url: str | None
 
     intake_draft: dict[str, Any] | None
+    security_reports: list[InjectionReport]
     query_embedding: list[float] | None
     embedding_failed: bool
     embedding_error: str | None
@@ -102,6 +104,39 @@ def run_grievance_pipeline(
             agent="intake",
             message="Intake agent started",
         )
+        with _span(
+            "security_guardrails",
+            {
+                "source": "complaint_text",
+                "grievance_code": state["grievance_code"],
+            },
+        ) as sec_sp:
+            complaint_sec = detect_prompt_injection(state["complaint_text"], source="complaint_text")
+            sec_reports = [complaint_sec] if complaint_sec.flagged else []
+            if complaint_sec.flagged:
+                write_ai_audit_log(
+                    db,
+                    grievance_id=grievance.id,
+                    action="security_prompt_injection_blocked",
+                    model="deterministic_guardrails",
+                    confidence=1.0,
+                    reasoning=complaint_sec.summary,
+                    metadata=complaint_sec.to_dict(),
+                )
+            if sec_sp is not None:
+                sec_sp.update(output=redact_pii(complaint_sec.to_dict()))
+            event_bus.emit(
+                state["grievance_code"],
+                event="agent_finished",
+                agent="guardrails",
+                message=(
+                    f"Blocked unauthorized instruction ({', '.join(complaint_sec.blocked_actions)}); "
+                    "genuine complaint proceeds."
+                    if complaint_sec.flagged
+                    else "Input checked: no adversarial/unauthorized instructions detected."
+                ),
+            )
+
         with _span(
             "intake",
             {
@@ -208,6 +243,7 @@ def run_grievance_pipeline(
                 agent="intake",
                 message=summary_line,
             )
+            updates["security_reports"] = sec_reports
             return updates
 
     def rag_node(state: PipelineState) -> PipelineState:
@@ -243,6 +279,17 @@ def run_grievance_pipeline(
                     evidence_rationale=f"RAG FAILED ({type(exc).__name__}): embedding/vector lookup unavailable; not faked.",
                     embedding_failed=True,
                 )
+            if rag_res.injection_reports:
+                for inj in rag_res.injection_reports:
+                    write_ai_audit_log(
+                        db,
+                        grievance_id=grievance.id,
+                        action="security_prompt_injection_blocked",
+                        model="deterministic_guardrails",
+                        confidence=1.0,
+                        reasoning=inj.summary,
+                        metadata=inj.to_dict(),
+                    )
             if sp is not None:
                 sp.update(
                     output=redact_pii(
@@ -252,6 +299,7 @@ def run_grievance_pipeline(
                             "rationale": rag_res.evidence_rationale,
                             "dev_english_only": rag_res.dev_english_only,
                             "embedding_failed": emb_failed,
+                            "rag_injection_blocked_count": len(rag_res.injection_reports),
                         }
                     )
                 )
@@ -261,8 +309,10 @@ def run_grievance_pipeline(
                 agent="rag",
                 message=rag_res.evidence_rationale,
             )
+            all_sec = list(state.get("security_reports") or []) + list(rag_res.injection_reports)
             return {
                 "rag": rag_res,
+                "security_reports": all_sec,
                 "query_embedding": query_vec,
                 "embedding_failed": emb_failed,
                 "embedding_error": emb_err,
@@ -583,6 +633,8 @@ def run_grievance_pipeline(
             "breach_risk_reason": final_state["predictive"].explanation,
             "draft_resolution": grievance.draft_resolution,
             "spans": recorded_spans,
+            "security_flagged": any(r.flagged for r in (final_state.get("security_reports") or [])),
+            "security_reports": [r.to_dict() for r in (final_state.get("security_reports") or [])],
             "llm_calls": llm_calls,
             "llm_call_count": len(llm_calls),
             "trace_id": trace_id,
