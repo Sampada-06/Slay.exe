@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from sqlalchemy.orm import Session
 
 from backend.app.models.models import GrievanceCategory
+from backend.app.services.policy_updater import get_effective_policy_override
 
 DEFAULT_CONFIDENCE_THRESHOLD = 0.75
 
@@ -100,6 +101,10 @@ def evaluate_policy(
             priority_score=score,
         )
 
+    # Extension 01: Apply live policy override SLA days (if configured for category/taluka)
+    override = get_effective_policy_override(db, category_id=cat.category_id, taluka=broad_location_taluka)
+    effective_sla_days = override.sla_days if override is not None else cat.sla_days
+
     prio, score = compute_fair_priority_score(
         default_priority=cat.default_priority,
         urgency=urgency,
@@ -118,7 +123,7 @@ def evaluate_policy(
             sensitive=True,
             identity_hiding=cat.identity_hiding,
             auto_resolution_allowed=False,
-            sla_days=cat.sla_days,
+            sla_days=effective_sla_days,
             priority="CRITICAL" if prio != "CRITICAL" else prio,
             priority_score=max(score, 0.90),
         )
@@ -135,7 +140,7 @@ def evaluate_policy(
             sensitive=cat.sensitive,
             identity_hiding=True,
             auto_resolution_allowed=False,
-            sla_days=cat.sla_days,
+            sla_days=effective_sla_days,
             priority=prio,
             priority_score=max(score, 0.85),
         )
@@ -152,7 +157,7 @@ def evaluate_policy(
             sensitive=False,
             identity_hiding=False,
             auto_resolution_allowed=False,
-            sla_days=cat.sla_days,
+            sla_days=effective_sla_days,
             priority=prio,
             priority_score=score,
         )
@@ -166,7 +171,7 @@ def evaluate_policy(
             sensitive=False,
             identity_hiding=False,
             auto_resolution_allowed=True,
-            sla_days=cat.sla_days,
+            sla_days=effective_sla_days,
             priority=prio,
             priority_score=score,
         )
@@ -180,7 +185,7 @@ def evaluate_policy(
             sensitive=False,
             identity_hiding=False,
             auto_resolution_allowed=True,
-            sla_days=cat.sla_days,
+            sla_days=effective_sla_days,
             priority=prio,
             priority_score=score,
         )
@@ -198,7 +203,7 @@ def evaluate_policy(
             sensitive=False,
             identity_hiding=False,
             auto_resolution_allowed=True,
-            sla_days=cat.sla_days,
+            sla_days=effective_sla_days,
             priority=prio,
             priority_score=score,
         )
@@ -210,12 +215,14 @@ def evaluate_policy(
         rule_reason=(
             f"Category {cat.category_id} ({cat.subcategory}) is non-sensitive, identity_hiding=False, "
             f"auto_resolution_allowed=True, and confidence ({conf:.2f}) >= {confidence_threshold:.2f}. "
+            f"SLA={effective_sla_days}d"
+            f"{f' (policy {override.version_applied})' if override else ''}. "
             "Eligible for AI draft resolution (status RESOLUTION_SUBMITTED; citizen confirmation required)."
         ),
         sensitive=False,
         identity_hiding=False,
         auto_resolution_allowed=True,
-        sla_days=cat.sla_days,
+        sla_days=effective_sla_days,
         priority=prio,
         priority_score=score,
     )

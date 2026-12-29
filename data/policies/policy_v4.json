@@ -1,0 +1,23 @@
+{
+  "version": "V4",
+  "description": "Shorten open dumping/litter (C007) SLA to 2 days and ask for approximate garbage pile size.",
+  "policy_changes": [
+    {
+      "category_id": "C007",
+      "taluka": "ALL",
+      "department_id": "D003",
+      "assignee_name": "Sanitation Department - Rapid Squad (Demo)",
+      "sla_days": 2
+    }
+  ],
+  "schema_changes": [
+    {
+      "category_id": "C007",
+      "taluka": "ALL",
+      "field_key": "dump_size",
+      "label": "Approximate Size",
+      "prompt_question": "Roughly how large is the garbage pile (small bin overflow, street corner, or truckload)?",
+      "required": true
+    }
+  ]
+}

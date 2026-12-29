@@ -1,5 +1,5 @@
 from collections.abc import Generator
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from backend.app.core.config import get_settings
@@ -21,10 +21,39 @@ engine = _build_engine(settings.database_url)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, future=True)
 
 
+def _ensure_additive_columns(target_engine) -> None:
+    """Safely add new nullable columns to existing SQLite/PostgreSQL tables (no Alembic needed)."""
+    is_pg = str(target_engine.url).startswith("postgresql")
+    json_type = "JSONB" if is_pg else "JSON"
+    additions: dict[str, list[tuple[str, str]]] = {
+        "grievances": [
+            ("policy_version", "VARCHAR(20) DEFAULT 'V1'"),
+            ("extra_fields_json", json_type),
+            ("missing_schema_fields_json", json_type),
+        ],
+        "assignments": [
+            ("idempotency_key", "VARCHAR(120)"),
+            ("policy_version_applied", "VARCHAR(20)"),
+        ],
+    }
+    inspector = inspect(target_engine)
+    existing_tables = set(inspector.get_table_names())
+    with target_engine.begin() as conn:
+        for table, cols in additions.items():
+            if table not in existing_tables:
+                continue
+            existing_cols = {c["name"] for c in inspector.get_columns(table)}
+            for col_name, col_def in cols:
+                if col_name not in existing_cols:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}"))
+
+
 def init_db(target_engine=None) -> None:
     import backend.app.models.models  # noqa: F401
 
-    Base.metadata.create_all(bind=target_engine or engine)
+    eng = target_engine or engine
+    Base.metadata.create_all(bind=eng)
+    _ensure_additive_columns(eng)
 
 
 def get_db() -> Generator[Session, None, None]:

@@ -37,7 +37,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { CardSkeleton, ToastBanner, type ToastMessage } from "@/components/ui/toast";
 
-export type DashboardNavTab = "OVERVIEW" | "QUEUE" | "INCIDENTS" | "AUDIT" | "AI_MONITORING";
+export type DashboardNavTab = "OVERVIEW" | "QUEUE" | "INCIDENTS" | "POLICIES" | "AUDIT" | "AI_MONITORING";
 
 const TRANSITION_OPTIONS: Record<string, string[]> = {
   SUBMITTED: ["VALIDATION_PENDING", "ASSIGNED", "ESCALATED"],
@@ -88,6 +88,22 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
   const [auditLogs, setAuditLogs] = useState<AdminAuditLogItem[]>([]);
   const [auditFilter, setAuditFilter] = useState<"all" | "ai" | "human">("all");
   const [aiMonitoring, setAiMonitoring] = useState<AdminAiMonitoring | null>(null);
+  const [policyData, setPolicyData] = useState<{
+    active_version: string;
+    active_sequence_num: number;
+    available_presets: string[];
+    versions: Array<{
+      id: number;
+      version: string;
+      sequence_num: number;
+      description: string;
+      status: string;
+      error_message: string | null;
+      applied_by: string;
+      applied_at: string;
+    }>;
+  } | null>(null);
+  const [policyMsg, setPolicyMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
   const [filter, setFilter] = useState<"ALL" | "SENSITIVE" | "ESCALATED" | "REOPENED">("ALL");
   const [deptFilter, setDeptFilter] = useState<string>("");
@@ -139,10 +155,37 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
       } else if (activeNav === "AI_MONITORING") {
         const mon = await api.adminAiMonitoring();
         setAiMonitoring(mon);
+      } else if (activeNav === "POLICIES") {
+        const pv = await api.listPolicyVersions();
+        setPolicyData(pv);
       }
     } catch (err) {
       console.error("Admin panel load error:", err);
       setToast({ kind: "error", text: "Could not load supervisor panel." });
+    }
+  }
+
+  async function handleApplyPolicy(preset: string) {
+    setPolicyMsg(null);
+    try {
+      const res = await api.applyPolicyPreset(preset);
+      setPolicyMsg({ kind: "ok", text: res.message });
+      setToast({ kind: "success", text: res.message });
+      await Promise.all([loadAdminExtras(), loadCore()]);
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : "Policy update rejected.";
+      let friendly = raw;
+      try {
+        const parsed = JSON.parse(raw) as { message?: string; errors?: string[] };
+        if (parsed.errors?.length) {
+          friendly = `${parsed.message || "Rejected"}: ${parsed.errors.join(" | ")}`;
+        }
+      } catch {
+        // keep raw text
+      }
+      setPolicyMsg({ kind: "err", text: friendly });
+      setToast({ kind: "error", text: "Policy update rejected — previous rules kept active." });
+      await loadAdminExtras();
     }
   }
 
@@ -655,6 +698,105 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
       {/* VIEW 3: ADMIN — ALL GRIEVANCES */}
       {isAdmin && (activeNav === "QUEUE" || activeNav === "INCIDENTS") && queueTable}
 
+      {/* VIEW 3B: ADMIN — LIVE POLICY & SCHEMA CHANGES (Extension 01) */}
+      {isAdmin && activeNav === "POLICIES" && (
+        <div className="space-y-5">
+          <Card className="border-indigo-200/70 bg-gradient-to-r from-indigo-50/70 to-teal-50/60 shadow-sm">
+            <CardContent className="flex flex-wrap items-center justify-between gap-4 p-5">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="text-sm font-bold text-indigo-950">Live Policy & Schema Manager</p>
+                  <Badge variant="default" className="font-mono">
+                    Active: {policyData?.active_version || "V1"}
+                  </Badge>
+                </div>
+                <p className="text-xs text-slate-600">
+                  Apply rule & form updates in order (V2 → V3 → V4) with zero restart. Open cases keep the same ID & history and recalculate SLA from the original submission date.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {["V2", "V3", "V4"].map((p) => (
+                  <Button
+                    key={p}
+                    size="sm"
+                    onClick={() => handleApplyPolicy(p)}
+                    className="h-8 rounded-lg bg-indigo-800 text-xs font-semibold text-white hover:bg-indigo-900"
+                  >
+                    Apply {p}
+                  </Button>
+                ))}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => handleApplyPolicy("INVALID")}
+                  className="h-8 rounded-lg border-red-200 bg-white text-xs font-semibold text-red-700 hover:bg-red-50"
+                >
+                  Test Invalid Update
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+
+          {policyMsg && (
+            <div
+              className={`rounded-xl px-4 py-3 text-xs font-medium ${
+                policyMsg.kind === "ok"
+                  ? "bg-emerald-50 text-emerald-900 ring-1 ring-emerald-200"
+                  : "bg-red-50 text-red-900 ring-1 ring-red-200"
+              }`}
+            >
+              {policyMsg.text}
+            </div>
+          )}
+
+          <Card className="border-slate-200/70 shadow-sm">
+            <CardHeader className="pb-2.5">
+              <CardTitle className="text-sm">Policy Version History</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-2 text-xs">
+              {!policyData || policyData.versions.length === 0 ? (
+                <p className="py-4 text-center text-slate-500">Loading policy versions...</p>
+              ) : (
+                policyData.versions.map((v) => (
+                  <div
+                    key={v.id}
+                    className={`rounded-xl p-3.5 ${
+                      v.status === "ACTIVE"
+                        ? "bg-emerald-50/70 ring-1 ring-emerald-200/70"
+                        : v.status === "REJECTED"
+                        ? "bg-red-50/70 ring-1 ring-red-200/70"
+                        : "bg-slate-50/80"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono font-bold text-slate-900">{v.version}</span>
+                        <Badge
+                          variant={
+                            v.status === "ACTIVE"
+                              ? "success"
+                              : v.status === "REJECTED"
+                              ? "destructive"
+                              : "neutral"
+                          }
+                        >
+                          {v.status}
+                        </Badge>
+                      </div>
+                      <span className="text-[11px] text-slate-500">{formatShortTime(v.applied_at)}</span>
+                    </div>
+                    <p className="mt-1 text-slate-700">{v.description}</p>
+                    {v.error_message && (
+                      <p className="mt-1 font-medium text-red-800">Rejected reason: {v.error_message}</p>
+                    )}
+                  </div>
+                ))
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
       {/* VIEW 4: ADMIN — AUDIT LOG VIEWER */}
       {isAdmin && activeNav === "AUDIT" && (
         <Card className="border-slate-200/70 shadow-sm">
@@ -1143,12 +1285,36 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                 </div>
 
                 {detail.grievance.policy_rule && (
-                  <div className="space-y-1 rounded-xl bg-slate-50/70 p-3.5">
-                    <div className="flex items-center gap-1.5 font-semibold text-slate-900">
-                      <ShieldCheck className="h-4 w-4 text-indigo-700" />
-                      Policy Gate ({detail.grievance.policy_decision})
+                  <div className="space-y-1.5 rounded-xl bg-slate-50/70 p-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-slate-900">
+                      <span className="inline-flex items-center gap-1.5">
+                        <ShieldCheck className="h-4 w-4 text-indigo-700" />
+                        Policy Gate ({detail.grievance.policy_decision})
+                      </span>
+                      <Badge variant="outline" className="font-mono text-[10px]">
+                        {detail.grievance.policy_version || "V1"} · SLA {detail.grievance.sla_days ?? "—"}d
+                      </Badge>
                     </div>
                     <p className="break-words text-slate-700">{detail.grievance.policy_rule}</p>
+                    {detail.grievance.sla_deadline && (
+                      <p className="text-[11px] text-slate-500">
+                        Deadline: {formatShortTime(detail.grievance.sla_deadline)} (counted from original submission)
+                      </p>
+                    )}
+                    {Object.keys(detail.grievance.extra_fields || {}).length > 0 && (
+                      <div className="pt-1 text-[11px] text-teal-900">
+                        {Object.entries(detail.grievance.extra_fields || {}).map(([k, v]) => (
+                          <p key={k}>
+                            <span className="font-semibold">{k.replace(/_/g, " ")}:</span> {v}
+                          </p>
+                        ))}
+                      </div>
+                    )}
+                    {(detail.grievance.missing_schema_fields || []).length > 0 && (
+                      <p className="text-[11px] font-medium text-amber-800">
+                        Awaiting citizen detail: {(detail.grievance.missing_schema_fields || []).join(", ")}
+                      </p>
+                    )}
                   </div>
                 )}
 

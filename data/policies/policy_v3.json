@@ -1,0 +1,23 @@
+{
+  "version": "V3",
+  "description": "Tighten irregular water supply (C004) SLA to 4 days and ask for water connection type.",
+  "policy_changes": [
+    {
+      "category_id": "C004",
+      "taluka": "ALL",
+      "department_id": "D002",
+      "assignee_name": "Water Supply Department - Rapid Response (Demo)",
+      "sla_days": 4
+    }
+  ],
+  "schema_changes": [
+    {
+      "category_id": "C004",
+      "taluka": "ALL",
+      "field_key": "water_connection_type",
+      "label": "Connection Type",
+      "prompt_question": "Is this a household tap, apartment tank, or public standpost connection?",
+      "required": true
+    }
+  ]
+}

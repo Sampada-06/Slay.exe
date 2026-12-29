@@ -1,0 +1,36 @@
+{
+  "version": "V2",
+  "description": "Transfer Nanded pothole cases (C001) from Public Works to Road Inspection, shorten SLA from 5 to 4 days, and require nearest landmark.",
+  "upsert_departments": [
+    {
+      "department_id": "D021",
+      "department_name": "Road Inspection Department",
+      "service_scope": "Dedicated inspection and rapid patching for urban road potholes.",
+      "jurisdiction_type": "Taluka-level",
+      "jurisdiction_mapping": "All sample talukas: Nanded; Ardhapur; Bhokar; Biloli; Degloor; Dharmabad; Hadgaon; Himayatnagar; Kandhar; Kinwat; Loha; Mahur; Mudkhed; Mukhed; Naigaon; Umri",
+      "contact_email_demo": "road.inspection.demo@example.invalid",
+      "contact_channel": "Mock Portal + Webhook",
+      "mock_webhook_id": "WH-D021-ROAD-INSP",
+      "notes": "Added via live policy update V2 (synthetic placeholder)."
+    }
+  ],
+  "policy_changes": [
+    {
+      "category_id": "C001",
+      "taluka": "Nanded",
+      "department_id": "D021",
+      "assignee_name": "Road Inspection Department - Lead Inspector (Demo)",
+      "sla_days": 4
+    }
+  ],
+  "schema_changes": [
+    {
+      "category_id": "C001",
+      "taluka": "Nanded",
+      "field_key": "nearest_landmark",
+      "label": "Nearest Landmark",
+      "prompt_question": "What is the nearest landmark to help Road Inspection locate the pothole?",
+      "required": true
+    }
+  ]
+}

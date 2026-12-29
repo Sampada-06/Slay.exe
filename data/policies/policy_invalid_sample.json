@@ -1,0 +1,13 @@
+{
+  "version": "V3",
+  "description": "Invalid sample update with negative SLA and forbidden sensitive auto-resolution.",
+  "policy_changes": [
+    {
+      "category_id": "C017",
+      "taluka": "Nanded",
+      "department_id": "D999",
+      "sla_days": -2,
+      "auto_resolution_allowed": true
+    }
+  ]
+}

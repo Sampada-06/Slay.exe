@@ -75,6 +75,16 @@ export interface GrievanceItem {
     reasoning: string;
     timestamp: string;
   }>;
+  policy_version?: string | null;
+  extra_fields?: Record<string, string>;
+  missing_schema_fields?: string[];
+  missing_schema_prompts?: Array<{
+    field_key: string;
+    label: string;
+    prompt_question: string;
+    required: boolean;
+    version_added: string;
+  }>;
   ai_status: string;
   sentiment: string | null;
   ai_summary: string | null;
@@ -370,6 +380,61 @@ export const api = {
   },
   adminAiMonitoring() {
     return request<AdminAiMonitoring>("/api/admin/ai-monitoring");
+  },
+  listPolicyVersions() {
+    return request<{
+      active_version: string;
+      active_sequence_num: number;
+      available_presets: string[];
+      versions: Array<{
+        id: number;
+        version: string;
+        sequence_num: number;
+        description: string;
+        status: string;
+        error_message: string | null;
+        applied_by: string;
+        applied_at: string;
+      }>;
+    }>("/api/policies/versions");
+  },
+  getLiveSchema(categoryId: string, taluka: string | null) {
+    const qs = new URLSearchParams({ category_id: categoryId });
+    if (taluka) qs.set("taluka", taluka);
+    return request<{
+      active_version: string;
+      fields: Array<{
+        field_key: string;
+        label: string;
+        prompt_question: string;
+        required: boolean;
+        version_added: string;
+      }>;
+    }>(`/api/policies/schema?${qs.toString()}`);
+  },
+  applyPolicyPreset(preset: string) {
+    return request<{
+      status: string;
+      version: string;
+      message: string;
+      updated_open_cases?: number;
+      work_orders_created?: number;
+      errors?: string[];
+    }>("/api/policies/apply", {
+      method: "POST",
+      body: JSON.stringify({ preset }),
+    });
+  },
+  submitMissingFields(code: string, fields: Record<string, string>) {
+    return request<{
+      grievance_code: string;
+      extra_fields: Record<string, string>;
+      missing_schema_fields: string[];
+      policy_version: string;
+    }>(`/api/grievances/${encodeURIComponent(code)}/fields`, {
+      method: "POST",
+      body: JSON.stringify({ fields }),
+    });
   },
   retryGrievanceAi(code: string) {
     return request<{ grievance: GrievanceItem; pipeline: Record<string, unknown> }>(

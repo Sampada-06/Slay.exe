@@ -167,6 +167,11 @@ class Grievance(Base):
     breach_risk_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     trace_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
+    # Extension 01: Live policy versioning & dynamic schema fields
+    policy_version: Mapped[str | None] = mapped_column(String(20), default="V1", nullable=True)
+    extra_fields_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    missing_schema_fields_json: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
@@ -208,6 +213,8 @@ class Assignment(Base):
     assignee_name: Mapped[str] = mapped_column(String(200), nullable=False)
     assigned_by: Mapped[str] = mapped_column(String(64), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    idempotency_key: Mapped[str | None] = mapped_column(String(120), unique=True, nullable=True)
+    policy_version_applied: Mapped[str | None] = mapped_column(String(20), nullable=True)
     assigned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
@@ -279,3 +286,62 @@ class Attachment(Base):
     media_type: Mapped[str | None] = mapped_column(String(80), nullable=True)
     uploaded_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class PolicyVersion(Base):
+    """Extension 01: Tracks live policy & schema update versions (V1 -> V2 -> V3 -> V4) without restarts."""
+
+    __tablename__ = "policy_versions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    version: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
+    sequence_num: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="ACTIVE", nullable=False)  # ACTIVE, SUPERSEDED, REJECTED
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    payload_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    applied_by: Mapped[str] = mapped_column(String(64), default="AI_SYSTEM", nullable=False)
+    applied_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class CategorySchemaField(Base):
+    """Extension 01: Dynamic required/optional form fields added live per category (and optional taluka)."""
+
+    __tablename__ = "category_schema_fields"
+    __table_args__ = (
+        UniqueConstraint("category_id", "taluka_scope", "field_key", name="uq_cat_taluka_field"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    category_id: Mapped[str] = mapped_column(
+        String(20), ForeignKey("grievance_categories.category_id"), nullable=False, index=True
+    )
+    taluka_scope: Mapped[str] = mapped_column(String(120), default="ALL", nullable=False)
+    field_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    label: Mapped[str] = mapped_column(String(120), nullable=False)
+    prompt_question: Mapped[str] = mapped_column(Text, nullable=False)
+    required: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    version_added: Mapped[str] = mapped_column(String(20), default="V1", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class PolicyRuleOverride(Base):
+    """Extension 01: Live taluka-scoped policy overrides (e.g., Nanded C001 -> Road Inspection, 4 days)."""
+
+    __tablename__ = "policy_rule_overrides"
+    __table_args__ = (
+        UniqueConstraint("category_id", "taluka_scope", name="uq_policy_override_cat_taluka"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    category_id: Mapped[str] = mapped_column(
+        String(20), ForeignKey("grievance_categories.category_id"), nullable=False, index=True
+    )
+    taluka_scope: Mapped[str] = mapped_column(String(120), default="ALL", nullable=False)
+    department_id: Mapped[str] = mapped_column(
+        String(20), ForeignKey("departments.department_id"), nullable=False
+    )
+    assignee_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    sla_days: Mapped[int] = mapped_column(Integer, nullable=False)
+    version_applied: Mapped[str] = mapped_column(String(20), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)

@@ -174,9 +174,28 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
   const [loadingList, setLoadingList] = useState(false);
   const [disputeTarget, setDisputeTarget] = useState<string | null>(null);
   const [disputeReason, setDisputeReason] = useState("");
+  const [missingFieldDrafts, setMissingFieldDrafts] = useState<Record<string, Record<string, string>>>({});
   const [expandedCodes, setExpandedCodes] = useState<Record<string, boolean>>({});
   const [showCompleted, setShowCompleted] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
+
+  async function handleSubmitMissingFields(code: string) {
+    const vals = missingFieldDrafts[code] || {};
+    if (Object.values(vals).every((v) => !v.trim())) return;
+    try {
+      await api.submitMissingFields(code, vals);
+      setToast({ kind: "success", text: `Updated details on ${code} (same case ID kept).` });
+      setMissingFieldDrafts((prev) => {
+        const next = { ...prev };
+        delete next[code];
+        return next;
+      });
+      await refreshMyGrievances();
+    } catch (err) {
+      console.error("Missing field submit error:", err);
+      setToast({ kind: "error", text: "Could not save additional details. Please try again." });
+    }
+  }
 
   function toggleExpand(code: string) {
     setExpandedCodes((prev) => ({ ...prev, [code]: !prev[code] }));
@@ -801,6 +820,42 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
                         {isExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
                       </button>
                     </div>
+
+                    {/* Live Schema Update Prompt: ask ONLY for missing required fields without restarting */}
+                    {(g.missing_schema_prompts || []).length > 0 && (
+                      <div className="space-y-2 rounded-xl bg-amber-50/80 p-3 ring-1 ring-amber-200/70">
+                        <p className="text-[11px] font-semibold text-amber-950">
+                          Additional detail needed ({g.policy_version || "updated policy"} — same case ID)
+                        </p>
+                        {(g.missing_schema_prompts || []).map((f) => (
+                          <div key={f.field_key} className="space-y-1">
+                            <label className="text-[11px] text-amber-900">{f.prompt_question}</label>
+                            <input
+                              type="text"
+                              value={missingFieldDrafts[g.grievance_code]?.[f.field_key] || ""}
+                              onChange={(e) =>
+                                setMissingFieldDrafts((prev) => ({
+                                  ...prev,
+                                  [g.grievance_code]: {
+                                    ...(prev[g.grievance_code] || {}),
+                                    [f.field_key]: e.target.value,
+                                  },
+                                }))
+                              }
+                              placeholder={f.label}
+                              className="w-full rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-xs focus:border-indigo-600 focus:outline-none"
+                            />
+                          </div>
+                        ))}
+                        <Button
+                          size="sm"
+                          onClick={() => handleSubmitMissingFields(g.grievance_code)}
+                          className="h-8 rounded-lg bg-amber-700 text-xs font-semibold text-white hover:bg-amber-800"
+                        >
+                          Save Details
+                        </Button>
+                      </div>
+                    )}
 
                     {/* Action button(s) ONLY when citizen action is needed */}
                     {needsAction && (

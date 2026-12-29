@@ -75,6 +75,7 @@ export function App() {
   const adminNavItems: Array<{ key: DashboardNavTab; label: string; icon: typeof LayoutDashboard }> = [
     { key: "OVERVIEW", label: "Overview", icon: LayoutDashboard },
     { key: "QUEUE", label: "All Grievances", icon: Activity },
+    { key: "POLICIES", label: "Live Policies", icon: ShieldCheck },
     { key: "AUDIT", label: "Audit Logs", icon: FileSearch },
     { key: "AI_MONITORING", label: "AI Monitoring", icon: Bot },
   ];

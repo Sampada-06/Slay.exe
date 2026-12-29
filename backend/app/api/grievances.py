@@ -51,6 +51,10 @@ from backend.app.services.observability import (
     is_langfuse_configured,
     redact_pii,
 )
+from backend.app.services.policy_updater import (
+    get_active_policy_version,
+    get_required_schema_fields,
+)
 
 router = APIRouter(prefix="/api", tags=["grievances"])
 logger = logging.getLogger("complain_solver.api.grievances")
@@ -88,6 +92,7 @@ class CreateGrievanceRequest(BaseModel):
     )
     run_async: bool = False
     run_intake_in_pipeline: bool = False
+    extra_fields: dict[str, str] | None = None
 
 
 class StatusUpdateRequest(BaseModel):
@@ -150,6 +155,9 @@ def _serialize_grievance(g: Grievance, db: Session) -> dict[str, Any]:
     safe_complaint_text = mask_identity_in_text(g.complaint_text)
     safe_ai_summary = mask_identity_in_text(g.ai_summary) if g.ai_summary else None
     exposed_citizen_id = None if g.identity_hiding else g.citizen_id
+    req_schema = get_required_schema_fields(db, category_id=g.category_id, taluka=g.broad_location_taluka)
+    missing_keys = list(g.missing_schema_fields_json or [])
+    missing_prompts = [f for f in req_schema if f["field_key"] in missing_keys]
     return {
         "id": g.id,
         "grievance_code": g.grievance_code,
@@ -171,6 +179,10 @@ def _serialize_grievance(g: Grievance, db: Session) -> dict[str, Any]:
         "identity_hiding": g.identity_hiding,
         "security_flagged": len(security_alerts) > 0,
         "security_alerts": security_alerts,
+        "policy_version": g.policy_version or "V1",
+        "extra_fields": g.extra_fields_json or {},
+        "missing_schema_fields": missing_keys,
+        "missing_schema_prompts": missing_prompts,
         "ai_status": g.ai_status,
         "sentiment": g.sentiment,
         "ai_summary": safe_ai_summary,
@@ -302,6 +314,20 @@ def create_grievance(
         )
 
     code = f"GRV-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
+    active_pv = get_active_policy_version(db)
+    clean_extra = {
+        str(k).strip(): str(v).strip()
+        for k, v in (body.extra_fields or {}).items()
+        if str(v or "").strip()
+    }
+    req_schema = get_required_schema_fields(
+        db, category_id=body.category_id, taluka=body.broad_location_taluka
+    )
+    missing_schema = [
+        f["field_key"]
+        for f in req_schema
+        if f["required"] and not clean_extra.get(f["field_key"])
+    ]
     grievance = Grievance(
         grievance_code=code,
         citizen_id=current_user.id,
@@ -316,6 +342,9 @@ def create_grievance(
         ai_summary=body.ai_summary or body.complaint_text.strip()[:240],
         confidence=body.confidence,
         ai_status="PENDING",
+        policy_version=active_pv.version,
+        extra_fields_json=clean_extra or None,
+        missing_schema_fields_json=missing_schema or None,
     )
     db.add(grievance)
     db.flush()

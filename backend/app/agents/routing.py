@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from sqlalchemy.orm import Session
 
 from backend.app.models.models import Department, GrievanceCategory
+from backend.app.services.policy_updater import get_effective_policy_override
 
 
 @dataclass(frozen=True)
@@ -57,7 +58,13 @@ def route_grievance(
             reason=f"Category ID {category_id!r} not in master sheet; routed to human triage.",
         )
 
-    dept = db.get(Department, cat.responsible_department_id)
+    # Extension 01: respect live taluka-scoped policy override (e.g., Nanded C001 -> Road Inspection)
+    override = get_effective_policy_override(db, category_id=category_id, taluka=broad_location_taluka)
+    target_dept_id = override.department_id if override is not None else cat.responsible_department_id
+    target_assignee = (
+        override.assignee_name if (override is not None and override.assignee_name) else cat.default_assignee
+    )
+    dept = db.get(Department, target_dept_id)
     if dept is None:
         return RoutingResult(
             department_id=None,
@@ -66,7 +73,7 @@ def route_grievance(
             mock_webhook_id=None,
             jurisdiction_verified=False,
             needs_human_routing=True,
-            reason=f"Department ID {cat.responsible_department_id!r} not found in directory; human triage required.",
+            reason=f"Department ID {target_dept_id!r} not found in directory; human triage required.",
         )
 
     supported_talukas = _parse_supported_talukas(dept.jurisdiction_mapping)
@@ -76,7 +83,7 @@ def route_grievance(
         return RoutingResult(
             department_id=dept.department_id,
             department_name=dept.department_name,
-            assignee_name=cat.default_assignee,
+            assignee_name=target_assignee,
             mock_webhook_id=dept.mock_webhook_id,
             jurisdiction_verified=False,
             needs_human_routing=True,
@@ -90,7 +97,7 @@ def route_grievance(
         return RoutingResult(
             department_id=dept.department_id,
             department_name=dept.department_name,
-            assignee_name=cat.default_assignee,
+            assignee_name=target_assignee,
             mock_webhook_id=dept.mock_webhook_id,
             jurisdiction_verified=False,
             needs_human_routing=True,
@@ -100,15 +107,16 @@ def route_grievance(
             ),
         )
 
+    override_note = f" [live policy {override.version_applied}]" if override is not None else ""
     return RoutingResult(
         department_id=dept.department_id,
         department_name=dept.department_name,
-        assignee_name=cat.default_assignee,
+        assignee_name=target_assignee,
         mock_webhook_id=dept.mock_webhook_id,
         jurisdiction_verified=True,
         needs_human_routing=False,
         reason=(
             f"Deterministically routed to {dept.department_name} ({dept.department_id}), "
-            f"assignee {cat.default_assignee}, jurisdiction verified for taluka {taluka_clean}."
+            f"assignee {target_assignee}, jurisdiction verified for taluka {taluka_clean}{override_note}."
         ),
     )
