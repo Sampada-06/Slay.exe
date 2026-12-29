@@ -32,8 +32,8 @@ def test_idempotent_csv_import_and_seed(tmp_path: Path) -> None:
         assert second["grievance_categories"]["db_total"] == 30
         assert second["grievance_categories"]["inserted"] == 0
 
-        assert first["users"]["db_total"] == 3
-        assert second["users"]["db_total"] == 3
+        assert first["users"]["db_total"] == 6
+        assert second["users"]["db_total"] == 6
         assert second["users"]["inserted"] == 0
 
         # Verify sensitive categories exist and have auto_resolution_allowed=False
@@ -45,7 +45,7 @@ def test_idempotent_csv_import_and_seed(tmp_path: Path) -> None:
         assert len(sensitive_cats) == 5
         assert all(c.auto_resolution_allowed is False for c in sensitive_cats)
         assert db.execute(select(func.count()).select_from(Department)).scalar_one() == 20
-        assert db.execute(select(func.count()).select_from(User)).scalar_one() == 3
+        assert db.execute(select(func.count()).select_from(User)).scalar_one() == 6
 
 
 def test_health_and_jwt_auth_flow(tmp_path: Path) -> None:

@@ -185,6 +185,8 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
   const [showTasksPanel, setShowTasksPanel] = useState(false);
   const [showPhotoPanel, setShowPhotoPanel] = useState(false);
   const [showGpsFields, setShowGpsFields] = useState(false);
+  const [assignDeptId, setAssignDeptId] = useState("");
+  const [assigningDept, setAssigningDept] = useState(false);
 
   async function loadCore() {
     setLoading(true);
@@ -273,6 +275,7 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
       setShowTasksPanel(tks.length > 0);
       setShowPhotoPanel(vers.length > 0);
       setShowGpsFields(false);
+      setAssignDeptId(d.grievance.department_id || "");
       const options = TRANSITION_OPTIONS[d.grievance.status] || [];
       setNextStatus(options[0] || "IN_PROGRESS");
       // Option A: collapse manual form for Admin (Supervisor Override) and for routine RESOLUTION_SUBMITTED cases.
@@ -1607,7 +1610,7 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                 )}
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div className="space-y-1 rounded-xl bg-slate-50/70 p-3">
+                  <div className="space-y-2 rounded-xl bg-slate-50/70 p-3">
                     <div className="flex items-center gap-1.5 font-semibold text-slate-900">
                       <GitBranch className="h-3.5 w-3.5 text-teal-700" />
                       Routing
@@ -1615,6 +1618,50 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                     <p className="text-slate-700">
                       {detail.grievance.department_name || detail.grievance.department_id || "Human Triage"}
                     </p>
+                    {isAdmin && departments.length > 0 && (
+                      <div className="flex flex-col gap-1.5 pt-1">
+                        <select
+                          value={assignDeptId}
+                          onChange={(e) => setAssignDeptId(e.target.value)}
+                          className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] text-slate-800 focus:border-indigo-600 focus:outline-none"
+                        >
+                          <option value="">Select department...</option>
+                          {departments.map((d) => (
+                            <option key={d.department_id} value={d.department_id}>
+                              {d.department_id} — {d.department_name}
+                            </option>
+                          ))}
+                        </select>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={!assignDeptId || assigningDept || assignDeptId === detail.grievance.department_id}
+                          onClick={async () => {
+                            if (!assignDeptId || !detail) return;
+                            setAssigningDept(true);
+                            try {
+                              await api.assignDepartment(
+                                detail.grievance.grievance_code,
+                                assignDeptId,
+                                "Assigned from Admin portal for department redressal."
+                              );
+                              await Promise.all([loadDetail(detail.grievance.grievance_code), loadCore()]);
+                              setToast({ kind: "success", text: `Assigned to ${assignDeptId}.` });
+                            } catch (err) {
+                              setToast({
+                                kind: "error",
+                                text: err instanceof Error ? err.message : "Could not assign department.",
+                              });
+                            } finally {
+                              setAssigningDept(false);
+                            }
+                          }}
+                          className="h-7 rounded-lg bg-white text-[11px] font-medium text-indigo-800 hover:bg-indigo-50"
+                        >
+                          {assigningDept ? "Assigning..." : "Assign Department"}
+                        </Button>
+                      </div>
+                    )}
                   </div>
 
                   <div className="space-y-1 rounded-xl bg-amber-50/60 p-3">

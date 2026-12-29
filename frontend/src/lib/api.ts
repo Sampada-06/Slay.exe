@@ -384,6 +384,12 @@ export const api = {
       body: JSON.stringify({ to_status, reason, resolution_text: resolution_text || null }),
     });
   },
+  assignDepartment(code: string, department_id: string, reason: string) {
+    return request<{ grievance: GrievanceItem }>(`/api/grievances/${encodeURIComponent(code)}/assign`, {
+      method: "PATCH",
+      body: JSON.stringify({ department_id, reason }),
+    });
+  },
   dashboardStats() {
     return request<DashboardStats>("/api/dashboard/stats");
   },

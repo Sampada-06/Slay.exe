@@ -19,11 +19,32 @@ DEFAULT_SEED_USERS = [
         "department_id": None,
     },
     {
-        "name": "Rajesh Deshmukh (Demo Officer)",
+        "name": "Rajesh Deshmukh (Demo Officer - PWD)",
         "mobile": "9000000002",
         "role": "officer",
         "env_attr": "seed_officer_password",
         "department_id": "D001",
+    },
+    {
+        "name": "Vikram Joshi (Demo Officer - Water)",
+        "mobile": "9000000004",
+        "role": "officer",
+        "env_attr": "seed_officer_password",
+        "department_id": "D002",
+    },
+    {
+        "name": "Sunita Kale (Demo Officer - Sanitation)",
+        "mobile": "9000000005",
+        "role": "officer",
+        "env_attr": "seed_officer_password",
+        "department_id": "D003",
+    },
+    {
+        "name": "Priya Nair (Demo Officer - Women Support)",
+        "mobile": "9000000006",
+        "role": "officer",
+        "env_attr": "seed_officer_password",
+        "department_id": "D017",
     },
     {
         "name": "Meera Kulkarni (Demo Admin)",

@@ -756,6 +756,64 @@ def officer_update_status(
     return {"grievance": _serialize_grievance(g, db)}
 
 
+class AssignDepartmentRequest(BaseModel):
+    department_id: str = Field(..., min_length=2, max_length=20)
+    reason: str = Field(default="Assigned by admin for department action.", max_length=500)
+
+
+@router.patch("/grievances/{grievance_code}/assign")
+def admin_assign_department(
+    grievance_code: str,
+    body: AssignDepartmentRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Admin-only: assign or transfer a grievance to a department (logs human user ID)."""
+    if current_user.role != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin role required")
+
+    g = db.execute(select(Grievance).where(Grievance.grievance_code == grievance_code)).scalar_one_or_none()
+    if g is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Grievance not found")
+
+    dept = db.get(Department, body.department_id)
+    if dept is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Department not found")
+
+    prev_dept = g.department_id or "Human Triage"
+    g.department_id = dept.department_id
+    db.add(
+        Assignment(
+            grievance_id=g.id,
+            department_id=dept.department_id,
+            assigned_by=f"user:{current_user.id}",
+            reason=body.reason,
+        )
+    )
+    if g.status in {"SUBMITTED", "VALIDATION_PENDING"}:
+        transition_grievance_status(
+            db,
+            g,
+            "ASSIGNED",
+            actor=f"user:{current_user.id}",
+            reason=f"Assigned from {prev_dept} to {dept.department_name} ({dept.department_id}): {body.reason}",
+        )
+    db.add(
+        AuditLog(
+            grievance_id=g.id,
+            actor=f"user:{current_user.id}",
+            action=f"admin_assign_department:{dept.department_id}",
+            model=None,
+            confidence=None,
+            timestamp=datetime.now(timezone.utc),
+            reasoning=f"Assigned from {prev_dept} to {dept.department_name} ({dept.department_id}). {body.reason}",
+        )
+    )
+    db.commit()
+    db.refresh(g)
+    return {"grievance": _serialize_grievance(g, db)}
+
+
 @router.get("/dashboard/stats")
 def dashboard_stats(
     db: Session = Depends(get_db),
