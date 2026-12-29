@@ -5,6 +5,7 @@ import {
   AlertOctagon,
   Bot,
   Building2,
+  CheckCircle2,
   Clock,
   Cpu,
   ExternalLink,
@@ -941,18 +942,145 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                   </div>
                 )}
 
-                {(detail.grievance.ai_status === "PENDING" || detail.grievance.ai_status === "FAILED") && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-red-50 p-3 text-red-800">
-                    <span className="font-semibold">{t(lang, "aiPendingBadge")}</span>
+                {(detail.grievance.ai_status === "PENDING" ||
+                  detail.grievance.ai_status === "FAILED" ||
+                  (detail.grievance.policy_rule || "").includes("POLICY_EMBEDDING_FAILED_HUMAN_REVIEW")) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-50 p-3 text-amber-900 ring-1 ring-amber-200/80">
+                    <span className="font-semibold">
+                      {(detail.grievance.policy_rule || "").includes("POLICY_EMBEDDING_FAILED_HUMAN_REVIEW")
+                        ? "Embedding check previously failed — re-run AI agents to run RAG, Duplicate check & Policy gate."
+                        : t(lang, "aiPendingBadge")}
+                    </span>
                     <Button
                       size="sm"
                       variant="outline"
                       onClick={() => handleRetryAi(detail.grievance.grievance_code)}
-                      className="h-8 rounded-lg border-red-300 bg-white text-xs text-red-800"
+                      className="h-8 rounded-lg border-amber-300 bg-white text-xs text-amber-900"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
                       {t(lang, "retryAi")}
                     </Button>
+                  </div>
+                )}
+
+                {/* 7-Agent Pipeline Execution Summary */}
+                {(() => {
+                  const decisionAudit = [...detail.audit_logs]
+                    .reverse()
+                    .find((a) => a.actor === "AI_SYSTEM" && a.action.startsWith("pipeline_decision:"));
+                  const meta = (decisionAudit?.metadata || {}) as Record<string, unknown>;
+                  const ragTopIds = Array.isArray(meta.rag_top_ids) ? (meta.rag_top_ids as string[]) : [];
+                  const citedIds = Array.isArray(meta.cited_precedent_ids)
+                    ? (meta.cited_precedent_ids as string[])
+                    : [];
+                  const embeddingFailed = (detail.grievance.policy_rule || "").includes(
+                    "POLICY_EMBEDDING_FAILED_HUMAN_REVIEW"
+                  );
+                  const notifs = detail.notifications || [];
+                  const webhookNotif = notifs.find((n) => n.channel === "webhook");
+                  const msgNotif = notifs.find((n) => n.channel !== "webhook");
+
+                  const steps: Array<{ name: string; ok: boolean; detail: string }> = [
+                    {
+                      name: "1. Intake Agent (LLM)",
+                      ok: Boolean(detail.grievance.category_id),
+                      detail: `Category ${detail.grievance.category_id || "—"} · Taluka ${
+                        detail.grievance.broad_location_taluka || "missing"
+                      }${
+                        detail.grievance.confidence !== null
+                          ? ` · ${Math.round(detail.grievance.confidence * 100)}% conf`
+                          : ""
+                      }`,
+                    },
+                    {
+                      name: "2. RAG / Case Memory",
+                      ok: !embeddingFailed && ragTopIds.length > 0,
+                      detail: embeddingFailed
+                        ? "Skipped (embedding service unavailable when run)"
+                        : ragTopIds.length > 0
+                        ? `Retrieved ${ragTopIds.join(", ")}${
+                            citedIds.length > 0 ? ` · cited ${citedIds.join(", ")}` : ""
+                          }`
+                        : "No matching historical rows returned",
+                    },
+                    {
+                      name: "3. Duplicate Detection",
+                      ok: !embeddingFailed,
+                      detail: embeddingFailed
+                        ? "Skipped (embedding service unavailable when run)"
+                        : detail.grievance.incident_code
+                        ? `Grouped under ${detail.grievance.incident_code}`
+                        : "Unique case (no matching active incident)",
+                    },
+                    {
+                      name: "4. Policy Gate (Deterministic)",
+                      ok: Boolean(detail.grievance.policy_decision),
+                      detail: detail.grievance.policy_decision
+                        ? `${detail.grievance.policy_decision} (${(detail.grievance.policy_rule || "").split(":")[0]})`
+                        : "Pending",
+                    },
+                    {
+                      name: "5. Routing Agent (Deterministic)",
+                      ok: Boolean(detail.grievance.department_id),
+                      detail:
+                        detail.grievance.department_name ||
+                        detail.grievance.department_id ||
+                        "Human triage queue",
+                    },
+                    {
+                      name: "6. Predictive SLA Risk",
+                      ok: detail.grievance.breach_risk_score !== null,
+                      detail:
+                        detail.grievance.breach_risk_score !== null
+                          ? `Risk ${Math.round(detail.grievance.breach_risk_score * 100)}% (${
+                              detail.grievance.sla_days ?? "—"
+                            }d SLA)`
+                          : "No estimate yet",
+                    },
+                    {
+                      name: "7. Action / Notify / Webhook",
+                      ok: Boolean(decisionAudit),
+                      detail: `${decisionAudit ? decisionAudit.action.replace("pipeline_decision:", "→ ") : "Pending"}${
+                        msgNotif ? ` · ${msgNotif.channel}: ${msgNotif.status}` : ""
+                      }${webhookNotif ? ` · webhook: ${webhookNotif.status}` : ""}`,
+                    },
+                  ];
+
+                  return (
+                    <div className="space-y-2 rounded-xl bg-white p-3.5 ring-1 ring-slate-200/80">
+                      <p className="font-semibold text-slate-900">Agentic Pipeline Execution</p>
+                      <div className="space-y-1.5">
+                        {steps.map((st) => (
+                          <div
+                            key={st.name}
+                            className={`flex items-start gap-2 rounded-lg px-2.5 py-1.5 ${
+                              st.ok ? "bg-emerald-50/60" : "bg-amber-50/70"
+                            }`}
+                          >
+                            <CheckCircle2
+                              className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
+                                st.ok ? "text-emerald-600" : "text-amber-600"
+                              }`}
+                            />
+                            <div className="min-w-0">
+                              <span className="font-semibold text-slate-800">{st.name}: </span>
+                              <span className="break-words text-slate-600">{st.detail}</span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {(detail.grievance.draft_resolution || detail.grievance.resolution_text) && (
+                  <div className="space-y-1 rounded-xl bg-teal-50/60 p-3.5 ring-1 ring-teal-200/70">
+                    <p className="font-semibold text-teal-950">
+                      {detail.grievance.resolution_text ? "Resolution Note" : "AI Draft Update (from precedents)"}
+                    </p>
+                    <p className="whitespace-pre-line break-words text-[11px] leading-relaxed text-teal-900">
+                      {detail.grievance.resolution_text || detail.grievance.draft_resolution}
+                    </p>
                   </div>
                 )}
 

@@ -434,6 +434,13 @@ def get_grievance_detail(
         .scalars()
         .all()
     )
+    notifications = (
+        db.execute(
+            select(Notification).where(Notification.grievance_id == g.id).order_by(Notification.created_at.asc())
+        )
+        .scalars()
+        .all()
+    )
 
     return {
         "grievance": _serialize_grievance(g, db),
@@ -478,6 +485,16 @@ def get_grievance_detail(
                 "created_at": d.created_at.isoformat(),
             }
             for d in disputes
+        ],
+        "notifications": [
+            {
+                "channel": n.channel,
+                "status": n.status,
+                "message": n.message,
+                "event": (n.payload_json or {}).get("event"),
+                "created_at": n.created_at.isoformat(),
+            }
+            for n in notifications
         ],
     }
 

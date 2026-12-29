@@ -119,6 +119,13 @@ export interface GrievanceDetailResponse {
     status: string;
     created_at: string;
   }>;
+  notifications?: Array<{
+    channel: string;
+    status: string;
+    message: string;
+    event?: string | null;
+    created_at: string;
+  }>;
 }
 
 export interface DepartmentBottleneck {
