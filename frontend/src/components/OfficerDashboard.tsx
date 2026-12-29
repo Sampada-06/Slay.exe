@@ -187,6 +187,7 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
   const [showGpsFields, setShowGpsFields] = useState(false);
   const [assignDeptId, setAssignDeptId] = useState("");
   const [assigningDept, setAssigningDept] = useState(false);
+  const [verifyingHuman, setVerifyingHuman] = useState(false);
 
   async function loadCore() {
     setLoading(true);
@@ -1572,7 +1573,7 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                             <Clock className="h-4 w-4" />
                           )}
                         </div>
-                        <div className="min-w-0">
+                        <div className="min-w-0 flex-1">
                           <p className="text-sm font-bold">
                             {handling.mode === "AI_HANDLED"
                               ? "Handled by AI — Waiting for Citizen Confirmation"
@@ -1581,6 +1582,83 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                               : "Pending Review"}
                           </p>
                           <p className="mt-0.5 text-xs opacity-90">{handling.reason}</p>
+
+                          {(handling.mode === "NEEDS_HUMAN" || handling.mode === "PENDING") &&
+                            !["RESOLVED", "CLOSED"].includes(detail.grievance.status) && (() => {
+                              const nextMap: Record<string, { target: string; label: string }> = {
+                                SUBMITTED: { target: "ASSIGNED", label: "Verify & Assign" },
+                                VALIDATION_PENDING: { target: "ASSIGNED", label: "Verify & Assign" },
+                                ASSIGNED: { target: "IN_PROGRESS", label: "Verify & Start Work" },
+                                ESCALATED: { target: "IN_PROGRESS", label: "Verify & Start Work" },
+                                REOPENED: { target: "IN_PROGRESS", label: "Verify & Re-investigate" },
+                                IN_PROGRESS: { target: "RESOLUTION_SUBMITTED", label: "Verify & Submit Update" },
+                              };
+                              const step = nextMap[detail.grievance.status];
+                              if (!step) return null;
+                              const allowed = (TRANSITION_OPTIONS[detail.grievance.status] || []).includes(step.target);
+                              if (!allowed) return null;
+
+                              const runQuickTransition = async (toStatus: string, reasonText: string) => {
+                                setVerifyingHuman(true);
+                                try {
+                                  await api.updateStatus(
+                                    detail.grievance.grievance_code,
+                                    toStatus,
+                                    reasonText,
+                                    toStatus === "RESOLUTION_SUBMITTED"
+                                      ? "Verified by human officer. Update submitted for citizen confirmation."
+                                      : undefined
+                                  );
+                                  await Promise.all([loadDetail(detail.grievance.grievance_code), loadCore()]);
+                                  setToast({
+                                    kind: "success",
+                                    text: `Human verified — moved to ${toStatus}.`,
+                                  });
+                                } catch (err) {
+                                  setToast({
+                                    kind: "error",
+                                    text: err instanceof Error ? err.message : "Could not move to next step.",
+                                  });
+                                } finally {
+                                  setVerifyingHuman(false);
+                                }
+                              };
+
+                              return (
+                                <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                                  <Button
+                                    size="sm"
+                                    disabled={verifyingHuman}
+                                    onClick={() =>
+                                      runQuickTransition(
+                                        step.target,
+                                        `Human verification completed by ${user.name} (${user.role}) — moved to ${step.target}.`
+                                      )
+                                    }
+                                    className="h-8 rounded-lg bg-amber-600 px-3 text-xs font-semibold text-white hover:bg-amber-700"
+                                  >
+                                    <CheckCircle2 className="h-3.5 w-3.5" />
+                                    {verifyingHuman ? "Updating..." : step.label}
+                                  </Button>
+                                  {(TRANSITION_OPTIONS[detail.grievance.status] || []).includes("ESCALATED") && (
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      disabled={verifyingHuman}
+                                      onClick={() =>
+                                        runQuickTransition(
+                                          "ESCALATED",
+                                          `Flagged for escalation during human review by ${user.name}.`
+                                        )
+                                      }
+                                      className="h-8 rounded-lg border-amber-300 bg-white px-3 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                                    >
+                                      Escalate
+                                    </Button>
+                                  )}
+                                </div>
+                              );
+                            })()}
                         </div>
                       </div>
 
