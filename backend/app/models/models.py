@@ -177,6 +177,12 @@ class Grievance(Base):
     reminder_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     last_citizen_reminder_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+    # Extension 07: 3-level escalation ladder (Duty Officer -> Supervisor -> Senior Officer -> Human Intervention)
+    escalation_level: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    current_owner_role: Mapped[str] = mapped_column(String(40), default="DUTY_OFFICER", nullable=False)
+    needs_human_intervention: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    escalation_deadline_history_json: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
+
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
@@ -265,6 +271,9 @@ class Escalation(Base):
     risk_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     escalated_by: Mapped[str] = mapped_column(String(64), nullable=False)
     status: Mapped[str] = mapped_column(String(32), default="OPEN", nullable=False)
+    trigger_key: Mapped[str | None] = mapped_column(String(160), unique=True, nullable=True)
+    level: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    owner_role: Mapped[str] = mapped_column(String(40), default="SUPERVISOR", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 

@@ -33,6 +33,15 @@ def _ensure_additive_columns(target_engine) -> None:
             ("client_request_id", "VARCHAR(100)"),
             ("reminder_count", "INTEGER DEFAULT 0"),
             ("last_citizen_reminder_at", "TIMESTAMP" if is_pg else "DATETIME"),
+            ("escalation_level", "INTEGER DEFAULT 0"),
+            ("current_owner_role", "VARCHAR(40) DEFAULT 'DUTY_OFFICER'"),
+            ("needs_human_intervention", "BOOLEAN DEFAULT FALSE" if is_pg else "BOOLEAN DEFAULT 0"),
+            ("escalation_deadline_history_json", json_type),
+        ],
+        "escalations": [
+            ("trigger_key", "VARCHAR(160)"),
+            ("level", "INTEGER DEFAULT 1"),
+            ("owner_role", "VARCHAR(40) DEFAULT 'SUPERVISOR'"),
         ],
         "assignments": [
             ("idempotency_key", "VARCHAR(120)"),

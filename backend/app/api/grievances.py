@@ -41,6 +41,7 @@ from backend.app.models.models import (
 )
 from backend.app.services.escalation_scheduler import (
     compute_department_bottlenecks,
+    escalate_one_level,
     scan_and_escalate_sla_risks,
 )
 from backend.app.services.events import event_bus, format_sse
@@ -188,6 +189,10 @@ def _serialize_grievance(g: Grievance, db: Session) -> dict[str, Any]:
         "last_citizen_reminder_at": (
             g.last_citizen_reminder_at.isoformat() if g.last_citizen_reminder_at else None
         ),
+        "escalation_level": int(g.escalation_level or 0),
+        "current_owner_role": g.current_owner_role or "DUTY_OFFICER",
+        "needs_human_intervention": bool(g.needs_human_intervention),
+        "escalation_deadline_history": list(g.escalation_deadline_history_json or []),
         "ai_status": g.ai_status,
         "sentiment": g.sentiment,
         "ai_summary": safe_ai_summary,
@@ -651,6 +656,7 @@ def dispute_resolution(
 
     dispute = Dispute(grievance_id=g.id, citizen_id=current_user.id, reason=body.reason, status="OPEN")
     db.add(dispute)
+    db.flush()
     db.add(
         AuditLog(
             grievance_id=g.id,
@@ -662,16 +668,35 @@ def dispute_resolution(
             reasoning=f"Citizen disputed resolution: {body.reason}; case automatically reopened.",
         )
     )
+    # Extension 07: Dispute reopens the SAME grievance and escalates up ONE level (idempotent trigger)
+    escalation_res = escalate_one_level(
+        db,
+        g,
+        trigger_key=f"dispute:{g.grievance_code}:{dispute.id}",
+        reason=f"Citizen disputed resolution: {body.reason}",
+        next_deadline_days=2,
+        send_webhook_http=False,
+    )
     dispatch_webhook(
         db,
         grievance=g,
         event_type="grievance.disputed_reopened",
-        payload={"grievance_code": g.grievance_code, "reason": body.reason, "status": g.status},
+        payload={
+            "grievance_code": g.grievance_code,
+            "reason": body.reason,
+            "status": g.status,
+            "escalation_level": g.escalation_level,
+            "owner_role": g.current_owner_role,
+        },
         send_http=False,
     )
     db.commit()
     db.refresh(g)
-    return {"grievance": _serialize_grievance(g, db), "dispute_id": dispute.id}
+    return {
+        "grievance": _serialize_grievance(g, db),
+        "dispute_id": dispute.id,
+        "escalation": escalation_res,
+    }
 
 
 @router.patch("/grievances/{grievance_code}/status")
@@ -880,19 +905,35 @@ def retry_grievance_ai(
 @router.post("/admin/run-sla-scan")
 def trigger_sla_scan(
     near_deadline_hours: float = 24.0,
+    advance_hours: float = 0.0,
+    simulated_now: str | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Admin-only endpoint to trigger pre-breach SLA escalation scan on demand."""
+    """Admin-only SLA scan (supports simulated clock via advance_hours or simulated_now ISO timestamp)."""
     if current_user.role != "admin":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin role required")
+
+    sim_dt: datetime | None = None
+    if simulated_now:
+        try:
+            sim_dt = datetime.fromisoformat(simulated_now.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid simulated_now ISO date") from exc
 
     escalated = scan_and_escalate_sla_risks(
         db,
         near_deadline_hours=near_deadline_hours,
+        simulated_now=sim_dt,
+        advance_hours=advance_hours,
         send_webhook_http=False,
     )
-    return {"escalated_count": len(escalated), "escalated": escalated}
+    return {
+        "escalated_count": len(escalated),
+        "escalated": escalated,
+        "advance_hours": advance_hours,
+        "simulated_now": sim_dt.isoformat() if sim_dt else None,
+    }
 
 
 @router.get("/admin/audit-logs")

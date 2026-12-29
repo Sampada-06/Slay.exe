@@ -255,15 +255,16 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
     }
   }
 
-  async function handleRunSlaScan() {
+  async function handleRunSlaScan(advanceHours = 0) {
     if (!isAdmin) return;
     setScanMsg(null);
     try {
-      const res = await api.runSlaScan(24.0);
+      const res = await api.runSlaScan(24.0, advanceHours);
+      const label = advanceHours > 0 ? `Simulated +${advanceHours}h SLA check` : "Pre-breach SLA scan";
       const msg =
         res.escalated_count > 0
-          ? `Pre-breach SLA scan escalated ${res.escalated_count} case(s).`
-          : "Pre-breach SLA scan complete: no new cases near deadline.";
+          ? `${label} escalated ${res.escalated_count} case(s) up one level.`
+          : `${label} complete: no new missed/near deadlines.`;
       setScanMsg(msg);
       setToast({ kind: "success", text: msg });
       await loadCore();
@@ -637,11 +638,20 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={handleRunSlaScan}
+                  onClick={() => handleRunSlaScan(0)}
                   className="h-8 rounded-lg border-indigo-200 text-xs font-semibold text-indigo-800 hover:bg-indigo-50"
                 >
                   <Clock className="h-3.5 w-3.5" />
                   {t(lang, "runSlaScan")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => handleRunSlaScan(72)}
+                  className="h-8 rounded-lg border-amber-300 bg-amber-50/70 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                >
+                  <AlertOctagon className="h-3.5 w-3.5" />
+                  Simulate +3d Clock
                 </Button>
               </div>
             </CardHeader>
@@ -1359,13 +1369,33 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                   </div>
 
                   <div className="space-y-1 rounded-xl bg-amber-50/60 p-3">
-                    <div className="flex items-center gap-1.5 font-semibold text-amber-950">
-                      <Clock className="h-3.5 w-3.5 text-amber-700" />
-                      SLA Risk (Estimate)
+                    <div className="flex items-center justify-between gap-1 font-semibold text-amber-950">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Clock className="h-3.5 w-3.5 text-amber-700" />
+                        SLA Risk (Estimate)
+                      </span>
+                      <Badge variant={detail.grievance.needs_human_intervention ? "destructive" : "outline"} className="text-[10px]">
+                        L{detail.grievance.escalation_level ?? 0} · {detail.grievance.current_owner_role || "DUTY_OFFICER"}
+                      </Badge>
                     </div>
                     <p className="break-words text-amber-900">
                       {detail.grievance.breach_risk_reason || "No SLA estimate available."}
                     </p>
+                    {detail.grievance.needs_human_intervention && (
+                      <p className="pt-1 text-[11px] font-bold text-red-700">
+                        Senior officer deadline missed — flagged for immediate human intervention!
+                      </p>
+                    )}
+                    {(detail.grievance.escalation_deadline_history || []).length > 0 && (
+                      <div className="mt-2 space-y-1 border-t border-amber-200/70 pt-2 text-[11px]">
+                        <p className="font-semibold text-amber-950">Escalation Timeline (same ID):</p>
+                        {(detail.grievance.escalation_deadline_history || []).map((ev, i) => (
+                          <p key={`${ev.trigger_key}-${i}`} className="text-amber-900">
+                            L{ev.from_level} ({ev.from_owner_role}) → L{ev.to_level} ({ev.to_owner_role}) · {ev.reason}
+                          </p>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
 

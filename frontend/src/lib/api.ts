@@ -85,6 +85,22 @@ export interface GrievanceItem {
     required: boolean;
     version_added: string;
   }>;
+  reminder_count?: number;
+  last_citizen_reminder_at?: string | null;
+  escalation_level?: number;
+  current_owner_role?: string;
+  needs_human_intervention?: boolean;
+  escalation_deadline_history?: Array<{
+    from_level: number;
+    from_owner_role: string;
+    to_level: number;
+    to_owner_role: string;
+    previous_deadline: string | null;
+    new_deadline: string | null;
+    reason: string;
+    trigger_key: string;
+    escalated_at: string;
+  }>;
   ai_status: string;
   sentiment: string | null;
   ai_summary: string | null;
@@ -374,9 +390,9 @@ export const api = {
   listIncidents() {
     return request<IncidentGroup[]>("/api/incidents");
   },
-  runSlaScan(near_deadline_hours = 24.0) {
+  runSlaScan(near_deadline_hours = 24.0, advance_hours = 0.0) {
     return request<{ escalated_count: number; escalated: Array<Record<string, unknown>> }>(
-      `/api/admin/run-sla-scan?near_deadline_hours=${near_deadline_hours}`,
+      `/api/admin/run-sla-scan?near_deadline_hours=${near_deadline_hours}&advance_hours=${advance_hours}`,
       { method: "POST" }
     );
   },
