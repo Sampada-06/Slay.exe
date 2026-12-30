@@ -110,3 +110,35 @@ def seed_default_users(db: Session, passwords: dict[str, str] | None = None) -> 
 
     db.commit()
     return {"inserted": inserted, "skipped": skipped}
+
+
+def seed_worker_users(db: Session, password: str | None = None) -> dict[str, int]:
+    """Idempotently create login User accounts (role='worker') matching every seeded FieldWorker."""
+    from backend.app.models.models import FieldWorker
+
+    settings = get_settings()
+    raw_password = (password or settings.seed_officer_password or "").strip()
+    inserted = 0
+    skipped = 0
+    workers = db.execute(select(FieldWorker).order_by(FieldWorker.id)).scalars().all()
+    for w in workers:
+        existing = db.execute(select(User).where(User.mobile == w.mobile)).scalar_one_or_none()
+        if existing is not None:
+            if raw_password and existing.role == "worker":
+                existing.password_hash = hash_password(raw_password)
+            skipped += 1
+            continue
+        pw = raw_password or secrets.token_urlsafe(12)
+        db.add(
+            User(
+                name=f"{w.name} (Field Worker)",
+                mobile=w.mobile,
+                password_hash=hash_password(pw),
+                role="worker",
+                department_id=w.department_id,
+                is_active=True,
+            )
+        )
+        inserted += 1
+    db.commit()
+    return {"inserted": inserted, "skipped": skipped}

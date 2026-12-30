@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from backend.app.api.auth import get_current_user
 from backend.app.db.session import get_db
-from backend.app.models.models import FieldWorker, Grievance, User, WorkerDispatch
+from backend.app.models.models import Department, FieldVerification, FieldWorker, Grievance, User, WorkerDispatch
 from backend.app.services.worker_dispatch import (
     DEFAULT_OFFER_TIMEOUT_SECONDS,
     _ensure_utc,
@@ -162,17 +162,127 @@ def trigger_worker_dispatch(
     return auto_offer_worker(db, g, timeout_seconds=timeout)
 
 
+@router.get("/worker/me")
+def get_my_worker_portal(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Dedicated Field Worker portal endpoint: profile + incoming timed offers + active & completed jobs."""
+    if current_user.role != "worker":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Field Worker role required")
+
+    worker = db.execute(select(FieldWorker).where(FieldWorker.mobile == current_user.mobile)).scalar_one_or_none()
+    if worker is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Linked field worker profile not found")
+
+    dept = db.get(Department, worker.department_id)
+    # Expire any overdue offers assigned to this worker so the next worker gets them automatically
+    active_offers = (
+        db.execute(
+            select(WorkerDispatch).where(
+                WorkerDispatch.worker_id == worker.id,
+                WorkerDispatch.status == "OFFERED",
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for off in active_offers:
+        g_off = db.get(Grievance, off.grievance_id)
+        if g_off is not None:
+            expire_overdue_offers(db, g_off)
+
+    rows = (
+        db.execute(
+            select(WorkerDispatch, Grievance)
+            .join(Grievance, WorkerDispatch.grievance_id == Grievance.id)
+            .where(WorkerDispatch.worker_id == worker.id)
+            .order_by(WorkerDispatch.created_at.desc())
+            .limit(30)
+        )
+        .all()
+    )
+    jobs: list[dict[str, Any]] = []
+    for d, g in rows:
+        latest_ver = (
+            db.execute(
+                select(FieldVerification)
+                .where(FieldVerification.grievance_id == g.id)
+                .order_by(FieldVerification.created_at.desc())
+            )
+            .scalars()
+            .first()
+        )
+        jobs.append(
+            {
+                "dispatch_id": d.id,
+                "status": d.status,
+                "attempt_number": d.attempt_number,
+                "offer_expires_at": _ensure_utc(d.offer_expires_at).isoformat(),
+                "responded_at": _ensure_utc(d.responded_at).isoformat() if d.responded_at else None,
+                "grievance_code": g.grievance_code,
+                "ai_summary": g.ai_summary or g.complaint_text,
+                "complaint_text": g.complaint_text,
+                "taluka": g.broad_location_taluka,
+                "locality": g.broad_location_locality,
+                "grievance_status": g.status,
+                "priority": g.priority,
+                "sla_deadline": g.sla_deadline.isoformat() if g.sla_deadline else None,
+                "verification": (
+                    {
+                        "verdict": latest_ver.verdict,
+                        "matched": list(latest_ver.matched_json or []),
+                        "suspicious": list(latest_ver.suspicious_json or []),
+                        "uncertain": list(latest_ver.uncertain_json or []),
+                        "change_summary": latest_ver.change_summary,
+                    }
+                    if latest_ver is not None
+                    else None
+                ),
+            }
+        )
+
+    return {
+        "worker": {
+            **_serialize_worker(worker),
+            "department_name": dept.department_name if dept else worker.department_id,
+        },
+        "jobs": jobs,
+    }
+
+
+@router.patch("/worker/me/status")
+def update_my_worker_status(
+    body: WorkerStatusUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    if current_user.role != "worker":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Field Worker role required")
+    worker = db.execute(select(FieldWorker).where(FieldWorker.mobile == current_user.mobile)).scalar_one_or_none()
+    if worker is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Linked field worker profile not found")
+    worker.status = body.status
+    db.commit()
+    db.refresh(worker)
+    return {"worker": _serialize_worker(worker)}
+
+
 @router.post("/dispatches/{dispatch_id}/accept")
 def api_accept_offer(
     dispatch_id: int,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
-    if current_user.role not in {"officer", "admin"}:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Officer or Admin role required")
+    if current_user.role not in {"worker", "officer", "admin"}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Worker, Officer, or Admin role required")
     d = db.get(WorkerDispatch, dispatch_id)
     if d is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dispatch not found")
+    if current_user.role == "worker":
+        w = db.get(FieldWorker, d.worker_id)
+        if w is None or w.mobile != current_user.mobile:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not your assigned offer")
     return accept_offer(db, d)
 
 
@@ -182,11 +292,15 @@ def api_timeout_offer(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
-    if current_user.role not in {"officer", "admin"}:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Officer or Admin role required")
+    if current_user.role not in {"worker", "officer", "admin"}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Worker, Officer, or Admin role required")
     d = db.get(WorkerDispatch, dispatch_id)
     if d is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dispatch not found")
+    if current_user.role == "worker":
+        w = db.get(FieldWorker, d.worker_id)
+        if w is None or w.mobile != current_user.mobile:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not your assigned offer")
     return advance_or_decline_offer(db, d, reason="TIMED_OUT")
 
 
@@ -196,9 +310,13 @@ def api_complete_dispatch(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
-    if current_user.role not in {"officer", "admin"}:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Officer or Admin role required")
+    if current_user.role not in {"worker", "officer", "admin"}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Worker, Officer, or Admin role required")
     d = db.get(WorkerDispatch, dispatch_id)
     if d is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dispatch not found")
+    if current_user.role == "worker":
+        w = db.get(FieldWorker, d.worker_id)
+        if w is None or w.mobile != current_user.mobile:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not your assigned job")
     return complete_dispatch(db, d)

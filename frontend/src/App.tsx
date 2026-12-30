@@ -14,6 +14,7 @@ import { t, type UiLang } from "@/lib/i18n";
 import { CitizenPortal } from "@/components/CitizenPortal";
 import { LoginView } from "@/components/LoginView";
 import { OfficerDashboard, type DashboardNavTab } from "@/components/OfficerDashboard";
+import { WorkerPortal } from "@/components/WorkerPortal";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
@@ -101,6 +102,11 @@ export function App() {
               {user.role === "officer" && (
                 <Badge className="max-w-[190px] truncate border-teal-300/30 bg-teal-500/20 text-[10px] font-semibold text-teal-100">
                   Officer · {user.department_name || user.department_id || "Dept"}
+                </Badge>
+              )}
+              {user.role === "worker" && (
+                <Badge className="max-w-[190px] truncate border-emerald-300/30 bg-emerald-500/20 text-[10px] font-semibold text-emerald-100">
+                  Field Worker · {user.department_name || user.department_id || "Dept"}
                 </Badge>
               )}
               {user.role === "admin" && (
@@ -199,6 +205,8 @@ export function App() {
       <main className="mx-auto max-w-7xl px-3 py-5 sm:px-6 sm:py-6">
         {user.role === "citizen" ? (
           <CitizenPortal lang={lang} />
+        ) : user.role === "worker" ? (
+          <WorkerPortal />
         ) : (
           <OfficerDashboard lang={lang} user={user} activeNav={navTab} onNavigate={setNavTab} />
         )}

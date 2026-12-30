@@ -2,7 +2,7 @@ export interface UserSummary {
   id: number;
   name: string;
   mobile: string;
-  role: "citizen" | "officer" | "admin";
+  role: "citizen" | "worker" | "officer" | "admin";
   department_id: string | null;
   department_name?: string | null;
 }
@@ -748,6 +748,47 @@ export const api = {
   completeDispatch(dispatchId: number) {
     return request<{ status: string; message: string }>(`/api/dispatches/${dispatchId}/complete`, {
       method: "POST",
+    });
+  },
+  getMyWorkerPortal() {
+    return request<{
+      worker: {
+        id: number;
+        name: string;
+        department_id: string;
+        department_name: string;
+        mobile: string;
+        status: "AVAILABLE" | "BUSY" | "OFFLINE";
+        completed_count: number;
+      };
+      jobs: Array<{
+        dispatch_id: number;
+        status: string;
+        attempt_number: number;
+        offer_expires_at: string;
+        responded_at: string | null;
+        grievance_code: string;
+        ai_summary: string;
+        complaint_text: string;
+        taluka: string | null;
+        locality: string | null;
+        grievance_status: string;
+        priority: string;
+        sla_deadline: string | null;
+        verification: {
+          verdict: string;
+          matched: string[];
+          suspicious: string[];
+          uncertain: string[];
+          change_summary: string;
+        } | null;
+      }>;
+    }>("/api/worker/me");
+  },
+  updateMyWorkerStatus(status: "AVAILABLE" | "BUSY" | "OFFLINE") {
+    return request<{ worker: { status: string } }>("/api/worker/me/status", {
+      method: "PATCH",
+      body: JSON.stringify({ status }),
     });
   },
   mockWebhookEvents() {

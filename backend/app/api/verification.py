@@ -81,8 +81,8 @@ def submit_repair_verification(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
-    if current_user.role not in {"officer", "admin"}:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Officer or Admin role required")
+    if current_user.role not in {"worker", "officer", "admin"}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Worker, Officer, or Admin role required")
     g = db.execute(select(Grievance).where(Grievance.grievance_code == grievance_code)).scalar_one_or_none()
     if g is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Grievance not found")

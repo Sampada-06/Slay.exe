@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from backend.app.db.session import SessionLocal, init_db
 from backend.app.models.models import Department, GrievanceCategory, User
-from backend.app.services.seed_users import seed_default_users
+from backend.app.services.seed_users import seed_default_users, seed_worker_users
 from backend.app.services.worker_dispatch import seed_field_workers
 
 
@@ -162,6 +162,7 @@ def run_import(
         cat_report = import_categories(db, raw / "grievance_category_master.csv")
         user_report = seed_default_users(db, passwords=seed_passwords)
         worker_report = seed_field_workers(db)
+        worker_users_report = seed_worker_users(db)
         user_total = db.execute(select(func.count()).select_from(User)).scalar_one()
         user_report["db_total"] = user_total
         return {
@@ -169,6 +170,7 @@ def run_import(
             "grievance_categories": cat_report,
             "users": user_report,
             "field_workers": worker_report,
+            "worker_users": worker_users_report,
         }
     finally:
         if owns_session:
