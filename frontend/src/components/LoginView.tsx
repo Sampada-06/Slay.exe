@@ -64,18 +64,32 @@ export function LoginView({ onLogin, lang, onLangChange }: LoginViewProps) {
     }
     setLoading(true);
     try {
-      if (!recaptchaRef.current) {
-        recaptchaRef.current = new RecaptchaVerifier(firebaseAuth, "firebase-recaptcha-container", {
-          size: "invisible",
-        });
+      const container = document.getElementById("firebase-recaptcha-container");
+      if (container) container.innerHTML = "";
+      if (recaptchaRef.current) {
+        try {
+          recaptchaRef.current.clear();
+        } catch {
+          // ignore stale widget cleanup error
+        }
+        recaptchaRef.current = null;
       }
+      recaptchaRef.current = new RecaptchaVerifier(firebaseAuth, "firebase-recaptcha-container", {
+        size: "invisible",
+      });
       const result = await signInWithPhoneNumber(firebaseAuth, phoneE164, recaptchaRef.current);
       setConfirmResult(result);
       setOtpSent(true);
     } catch (err) {
       console.error("Send OTP error:", err);
-      recaptchaRef.current?.clear();
+      try {
+        recaptchaRef.current?.clear();
+      } catch {
+        // ignore
+      }
       recaptchaRef.current = null;
+      const container = document.getElementById("firebase-recaptcha-container");
+      if (container) container.innerHTML = "";
       const msg = err instanceof Error ? err.message : "Could not send SMS OTP.";
       setError(msg.replace("Firebase: ", ""));
     } finally {
