@@ -2217,22 +2217,47 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                         </span>
                       </div>
 
-                      {/* Worker uploads proof-of-work After photo right here */}
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white/80 p-2.5 ring-1 ring-emerald-200/70">
-                        <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-[11px] text-slate-700">
-                          <Camera className="h-4 w-4 shrink-0 text-emerald-700" />
-                          <span className="truncate">
-                            {afterFile
-                              ? `Worker photo: ${afterFile.name}`
-                              : "Upload worker's After photo (proof of work)"}
-                          </span>
-                          <input
-                            type="file"
-                            accept="image/*"
-                            onChange={(e) => setAfterFile(e.target.files?.[0] || null)}
-                            className="sr-only"
-                          />
-                        </label>
+                      {/* Worker uploads proof-of-work Before (if citizen didn't) & After photo right here */}
+                      <div className="space-y-2 rounded-lg bg-white/80 p-2.5 ring-1 ring-emerald-200/70">
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          {citizenBeforePhoto ? (
+                            <div className="flex items-center gap-2 text-[11px] text-emerald-800">
+                              <img
+                                src={citizenBeforePhoto.data_url}
+                                alt="Citizen before photo"
+                                className="h-8 w-10 rounded object-cover ring-1 ring-emerald-300"
+                              />
+                              <span className="truncate font-medium">Before photo (from citizen)</span>
+                            </div>
+                          ) : (
+                            <label className="flex min-w-0 cursor-pointer items-center gap-2 rounded-md border border-dashed border-slate-300 px-2 py-1.5 text-[11px] text-slate-700 hover:border-emerald-500">
+                              <Camera className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                              <span className="truncate">
+                                {beforeFile ? `Before: ${beforeFile.name}` : "Upload Before photo"}
+                              </span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                onChange={(e) => setBeforeFile(e.target.files?.[0] || null)}
+                                className="sr-only"
+                              />
+                            </label>
+                          )}
+
+                          <label className="flex min-w-0 cursor-pointer items-center gap-2 rounded-md border border-dashed border-emerald-400 px-2 py-1.5 text-[11px] text-slate-700 hover:bg-emerald-50/50">
+                            <Camera className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
+                            <span className="truncate">
+                              {afterFile ? `After: ${afterFile.name}` : "Upload After photo"}
+                            </span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              onChange={(e) => setAfterFile(e.target.files?.[0] || null)}
+                              className="sr-only"
+                            />
+                          </label>
+                        </div>
+                        <div className="flex justify-end">
                         <Button
                           size="sm"
                           disabled={dispatchBusy || verifyingPhotos}
@@ -2292,9 +2317,10 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                             ? "Submit Proof & Complete"
                             : "Mark Task Done"}
                         </Button>
+                        </div>
                       </div>
                       <p className="text-[10px] text-emerald-900/80">
-                        Worker submits the After photo here; the department officer only reviews & approves the result below.
+                        Worker submits Before (if missing) &amp; After photos here; the department officer reviews &amp; approves below.
                       </p>
                     </div>
                   )}
