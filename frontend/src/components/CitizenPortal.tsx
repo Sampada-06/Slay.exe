@@ -22,6 +22,8 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Volume2,
+  VolumeX,
   X,
   Zap,
 } from "lucide-react";
@@ -161,6 +163,38 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
   const [speechLang, setSpeechLang] = useState<SpeechLang>(
     lang === "mr" ? "mr-IN" : lang === "hi" ? "hi-IN" : "en-IN"
   );
+  const [speakingIdx, setSpeakingIdx] = useState<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
+
+  function handleSpeakMessage(index: number, text: string) {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+      setToast({ kind: "error", text: "Audio playback is not supported in this browser." });
+      return;
+    }
+    window.speechSynthesis.cancel();
+    if (speakingIdx === index) {
+      setSpeakingIdx(null);
+      return;
+    }
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = speechLang;
+    const voices = window.speechSynthesis.getVoices();
+    const match =
+      voices.find((v) => v.lang.toLowerCase() === speechLang.toLowerCase()) ||
+      voices.find((v) => v.lang.toLowerCase().startsWith(speechLang.slice(0, 2).toLowerCase()));
+    if (match) utter.voice = match;
+    utter.onend = () => setSpeakingIdx(null);
+    utter.onerror = () => setSpeakingIdx(null);
+    setSpeakingIdx(index);
+    window.speechSynthesis.speak(utter);
+  }
   const [listening, setListening] = useState(false);
   const [sending, setSending] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -580,14 +614,40 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
                     <Bot className="h-4 w-4" />
                   </div>
                 )}
-                <div
-                  className={`max-w-[82%] break-words px-4 py-2.5 text-sm leading-relaxed shadow-sm ${
-                    m.role === "user"
-                      ? "rounded-2xl rounded-br-sm bg-indigo-800 text-white"
-                      : "rounded-2xl rounded-bl-sm border border-slate-200/80 bg-white text-slate-800"
-                  }`}
-                >
-                  {m.content}
+                <div className={`flex max-w-[82%] flex-col ${m.role === "user" ? "items-end" : "items-start"} gap-1`}>
+                  <div
+                    className={`break-words px-4 py-2.5 text-sm leading-relaxed shadow-sm ${
+                      m.role === "user"
+                        ? "rounded-2xl rounded-br-sm bg-indigo-800 text-white"
+                        : "rounded-2xl rounded-bl-sm border border-slate-200/80 bg-white text-slate-800"
+                    }`}
+                  >
+                    {m.content}
+                  </div>
+                  {m.role === "assistant" && (
+                    <button
+                      type="button"
+                      onClick={() => handleSpeakMessage(i, m.content)}
+                      aria-label={speakingIdx === i ? "Stop reading message" : "Listen to message"}
+                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                        speakingIdx === i
+                          ? "bg-indigo-100 text-indigo-800"
+                          : "text-slate-500 hover:bg-slate-200/70 hover:text-slate-800"
+                      }`}
+                    >
+                      {speakingIdx === i ? (
+                        <>
+                          <VolumeX className="h-3 w-3" />
+                          Stop
+                        </>
+                      ) : (
+                        <>
+                          <Volume2 className="h-3 w-3" />
+                          Listen
+                        </>
+                      )}
+                    </button>
+                  )}
                 </div>
               </motion.div>
             ))}
