@@ -828,12 +828,8 @@ def dashboard_stats(
     total_stmt = select(func.count()).select_from(Grievance)
     by_status_stmt = select(Grievance.status, func.count()).group_by(Grievance.status)
     sensitive_stmt = select(func.count()).select_from(Grievance).where(Grievance.sensitive.is_(True))
-    esc_stmt = (
-        select(func.count())
-        .select_from(Escalation)
-        .join(Grievance, Escalation.grievance_id == Grievance.id)
-        .where(Escalation.status == "OPEN")
-    )
+    # Count distinct grievances currently in ESCALATED status so the KPI card ALWAYS matches the clicked queue list.
+    esc_stmt = select(func.count()).select_from(Grievance).where(Grievance.status == "ESCALATED")
     open_load_stmt = (
         select(Grievance.department_id, func.count())
         .where(Grievance.status.notin_(["RESOLVED", "CLOSED"]), Grievance.department_id.is_not(None))
