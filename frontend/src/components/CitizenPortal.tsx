@@ -65,6 +65,40 @@ const QUICK_SUGGESTIONS = [
   "Garbage not collected",
 ];
 
+// Ground-truth preview matching data/raw/grievance_category_master.csv
+const CATEGORY_TO_DEPT: Record<string, string> = {
+  C001: "Public Works Department (D001)",
+  C002: "Public Works Department (D001)",
+  C003: "Water Supply Department (D002)",
+  C004: "Water Supply Department (D002)",
+  C005: "Water Supply Department (D002)",
+  C006: "Sanitation Department (D003)",
+  C007: "Sanitation Department (D003)",
+  C008: "Sanitation Department (D003)",
+  C009: "Electricity Distribution Department (D005)",
+  C010: "Electricity Distribution Department (D005)",
+  C011: "Public Health Department (D004)",
+  C012: "Public Health Department (D004)",
+  C013: "Revenue Department (D006)",
+  C014: "Revenue Department (D006)",
+  C015: "Rural Development Department (D007)",
+  C016: "Municipal Administration (D008)",
+  C017: "District Women Support Cell (D017)",
+  C018: "District Child Protection Unit (D018)",
+  C019: "Social Justice Department (D010)",
+  C020: "Education Department (D011)",
+  C021: "Transport Department (D012)",
+  C022: "Agriculture Department (D013)",
+  C023: "Agriculture Department (D013)",
+  C024: "Animal Husbandry Department (D014)",
+  C025: "Food and Civil Supplies Department (D015)",
+  C026: "Police / Public Safety Liaison (D016)",
+  C027: "Disaster Management Cell (D019)",
+  C028: "District Grievance Coordination Cell (D020)",
+  C029: "District Grievance Coordination Cell (D020)",
+  C030: "Public Health Department (D004)",
+};
+
 const PIPELINE_STEPS = [
   { key: "guardrails", label: "Security Guardrails", icon: ShieldAlert },
   { key: "intake", label: "Intake", icon: MessageSquareText },
@@ -1083,6 +1117,19 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
                     AI Confidence: {Math.round(draft.confidence * 100)}%
                   </Badge>
                   <Badge variant="outline">{draft.sentiment}</Badge>
+                </div>
+
+                {/* Auto-assigned Department preview based on master category sheet */}
+                <div className="flex items-center justify-between gap-2 rounded-xl bg-teal-50/70 px-3 py-2 text-xs ring-1 ring-teal-200/70">
+                  <span className="inline-flex items-center gap-1.5 font-medium text-teal-900">
+                    <GitBranch className="h-3.5 w-3.5 shrink-0 text-teal-700" />
+                    Assigned Department
+                  </span>
+                  <span className="truncate font-semibold text-teal-950">
+                    {draft.category_id && CATEGORY_TO_DEPT[draft.category_id]
+                      ? CATEGORY_TO_DEPT[draft.category_id]
+                      : "Human Triage (to be assigned)"}
+                  </span>
                 </div>
 
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
