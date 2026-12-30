@@ -50,6 +50,9 @@ class Settings(BaseSettings):
     # Webhooks
     webhook_url: str = "http://localhost:8000/api/webhooks/mock-receiver"
 
+    # Firebase Phone Auth (public project ID for ID token verification)
+    firebase_project_id: str = "compliance-24381"
+
     # CORS (comma-separated origins, e.g. https://your-app.vercel.app)
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 

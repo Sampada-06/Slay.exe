@@ -1,12 +1,16 @@
 import re
+import secrets
 
+from cryptography.x509 import load_pem_x509_certificate
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+import httpx
 import jwt
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from backend.app.core.config import get_settings
 from backend.app.core.security import create_access_token, decode_access_token, hash_password, verify_password
 from backend.app.db.session import get_db
 from backend.app.models.models import Department, User
@@ -135,6 +139,100 @@ def login(body: LoginRequest, db: Session = Depends(get_db)) -> TokenResponse:
             detail="Invalid mobile number or password",
         )
     if not user.is_active:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is disabled")
+
+    token = create_access_token(
+        subject=str(user.id),
+        role=user.role,
+        extra={"name": user.name, "department_id": user.department_id},
+    )
+    return TokenResponse(
+        access_token=token,
+        user=UserSummary(
+            id=user.id,
+            name=user.name,
+            mobile=user.mobile,
+            role=user.role,
+            department_id=user.department_id,
+            department_name=_resolve_department_name(db, user.department_id),
+        ),
+    )
+
+
+class FirebaseLoginRequest(BaseModel):
+    id_token: str = Field(..., min_length=20)
+    name: str | None = Field(default=None, max_length=120)
+
+
+_GOOGLE_CERTS_URL = "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com"
+
+
+def _verify_firebase_id_token(id_token: str, project_id: str) -> dict:
+    """Verify a Firebase ID token against Google's public x509 certificates (no secret key needed)."""
+    header = jwt.get_unverified_header(id_token)
+    kid = header.get("kid")
+    if not kid:
+        raise ValueError("Missing token key id (kid)")
+    resp = httpx.get(_GOOGLE_CERTS_URL, timeout=10.0)
+    resp.raise_for_status()
+    certs = resp.json()
+    cert_pem = certs.get(kid)
+    if not cert_pem:
+        raise ValueError("Unknown signing key")
+    public_key = load_pem_x509_certificate(cert_pem.encode("utf-8")).public_key()
+    return jwt.decode(
+        id_token,
+        public_key,
+        algorithms=["RS256"],
+        audience=project_id,
+        issuer=f"https://securetoken.google.com/{project_id}",
+    )
+
+
+@router.post("/firebase-login", response_model=TokenResponse)
+def firebase_login(body: FirebaseLoginRequest, db: Session = Depends(get_db)) -> TokenResponse:
+    """Real SMS OTP login via Firebase Phone Auth. Verifies ID token server-side and issues app JWT."""
+    project_id = get_settings().firebase_project_id.strip()
+    if not project_id:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Firebase Auth not configured.")
+    try:
+        claims = _verify_firebase_id_token(body.id_token, project_id)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=f"Invalid or expired OTP token: {exc}",
+        ) from exc
+
+    phone = str(claims.get("phone_number") or "").strip()
+    digits = re.sub(r"\D", "", phone)
+    if len(digits) < 10:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Verified phone number missing from Firebase token.",
+        )
+    local_mobile = digits[-10:]
+
+    user = (
+        db.execute(
+            select(User).where((User.mobile == local_mobile) | (User.mobile == phone))
+        )
+        .scalars()
+        .first()
+    )
+    if user is None:
+        clean_name = (body.name or "").strip() or f"Citizen {local_mobile[-4:]}"
+        user = User(
+            name=clean_name,
+            mobile=local_mobile,
+            password_hash=hash_password(secrets.token_urlsafe(16)),
+            role="citizen",
+            department_id=None,
+            is_active=True,
+        )
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+    elif not user.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is disabled")
 
     token = create_access_token(

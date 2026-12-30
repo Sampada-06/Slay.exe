@@ -310,6 +310,12 @@ export const api = {
       body: JSON.stringify({ mobile, password }),
     });
   },
+  firebaseLogin(id_token: string, name?: string) {
+    return request<LoginResponse>("/api/auth/firebase-login", {
+      method: "POST",
+      body: JSON.stringify({ id_token, name: name || null }),
+    });
+  },
   register(name: string, mobile: string, password: string) {
     return request<LoginResponse>("/api/auth/register", {
       method: "POST",
