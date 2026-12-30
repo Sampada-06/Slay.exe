@@ -721,6 +721,13 @@ def dispute_resolution(
     )
     db.commit()
     db.refresh(g)
+    if g.citizen_email:
+        send_status_update_email(
+            db,
+            g,
+            event_label="Complaint reopened after your dispute",
+            note=f"Reason: {body.reason}. Your case has been escalated for review.",
+        )
     return {
         "grievance": _serialize_grievance(g, db),
         "dispute_id": dispute.id,

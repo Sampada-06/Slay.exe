@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { RecaptchaVerifier, signInWithPhoneNumber, type ConfirmationResult } from "firebase/auth";
-import { Lock, Phone, ShieldCheck, User } from "lucide-react";
+import { Lock, Mail, Phone, ShieldCheck, User } from "lucide-react";
 import { api, setStoredToken, type UserSummary } from "@/lib/api";
 import { firebaseAuth, isFirebaseConfigured } from "@/lib/firebase";
 import { t, type UiLang } from "@/lib/i18n";
@@ -24,6 +24,7 @@ export function LoginView({ onLogin, lang, onLangChange }: LoginViewProps) {
   const [mode, setMode] = useState<"login" | "otp" | "register">("login");
   const [name, setName] = useState("");
   const [mobile, setMobile] = useState("");
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [otpCode, setOtpCode] = useState("");
@@ -107,7 +108,7 @@ export function LoginView({ onLogin, lang, onLangChange }: LoginViewProps) {
     try {
       const cred = await confirmResult.confirm(otpCode.trim());
       const idToken = await cred.user.getIdToken();
-      const resp = await api.firebaseLogin(idToken, name.trim() || undefined);
+      const resp = await api.firebaseLogin(idToken, name.trim() || undefined, email.trim() || undefined);
       setStoredToken(resp.access_token);
       onLogin(resp.user);
     } catch (err) {
@@ -138,8 +139,8 @@ export function LoginView({ onLogin, lang, onLangChange }: LoginViewProps) {
     try {
       const resp =
         mode === "register"
-          ? await api.register(name.trim(), mobile.trim(), password)
-          : await api.login(mobile.trim(), password);
+          ? await api.register(name.trim(), mobile.trim(), password, email.trim() || undefined)
+          : await api.login(mobile.trim(), password, email.trim() || undefined);
       setStoredToken(resp.access_token);
       onLogin(resp.user);
     } catch (err) {
@@ -289,6 +290,24 @@ export function LoginView({ onLogin, lang, onLangChange }: LoginViewProps) {
                   </div>
                 </div>
 
+                <div className="space-y-1.5">
+                  <label htmlFor="otp-email" className="text-xs font-semibold text-slate-700">
+                    Email (optional — for complaint updates)
+                  </label>
+                  <div className="relative">
+                    <Mail className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
+                    <input
+                      id="otp-email"
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="you@gmail.com"
+                      autoComplete="email"
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50/50 py-2.5 pl-10 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-600/20"
+                    />
+                  </div>
+                </div>
+
                 {otpSent && (
                   <div className="space-y-1.5">
                     <label htmlFor="otp-code" className="text-xs font-semibold text-slate-700">
@@ -384,6 +403,24 @@ export function LoginView({ onLogin, lang, onLangChange }: LoginViewProps) {
                     placeholder="10-digit mobile number"
                     autoComplete="tel"
                     required
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50/50 py-2.5 pl-10 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-600/20"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor="login-email" className="text-xs font-semibold text-slate-700">
+                  Email (optional — for complaint updates)
+                </label>
+                <div className="relative">
+                  <Mail className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
+                  <input
+                    id="login-email"
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@gmail.com"
+                    autoComplete="email"
                     className="w-full rounded-xl border border-slate-200 bg-slate-50/50 py-2.5 pl-10 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-600/20"
                   />
                 </div>

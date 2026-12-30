@@ -204,7 +204,7 @@ export function App() {
 
       <main className="mx-auto max-w-7xl px-3 py-5 sm:px-6 sm:py-6">
         {user.role === "citizen" ? (
-          <CitizenPortal lang={lang} />
+          <CitizenPortal lang={lang} userEmail={user.email} />
         ) : user.role === "worker" ? (
           <WorkerPortal />
         ) : (

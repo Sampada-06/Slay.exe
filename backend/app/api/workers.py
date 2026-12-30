@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from backend.app.api.auth import get_current_user
 from backend.app.db.session import get_db
 from backend.app.models.models import Department, FieldVerification, FieldWorker, Grievance, User, WorkerDispatch
+from backend.app.services.email_service import send_status_update_email
 from backend.app.services.worker_dispatch import (
     DEFAULT_OFFER_TIMEOUT_SECONDS,
     _ensure_utc,
@@ -283,7 +284,17 @@ def api_accept_offer(
         w = db.get(FieldWorker, d.worker_id)
         if w is None or w.mobile != current_user.mobile:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not your assigned offer")
-    return accept_offer(db, d)
+    res = accept_offer(db, d)
+    if res.get("status") == "ACCEPTED":
+        g = db.get(Grievance, d.grievance_id)
+        if g and g.citizen_email:
+            send_status_update_email(
+                db,
+                g,
+                event_label="Field worker assigned and heading to site",
+                note=f"{res.get('worker_name', 'A field worker')} has accepted your complaint.",
+            )
+    return res
 
 
 @router.post("/dispatches/{dispatch_id}/timeout")

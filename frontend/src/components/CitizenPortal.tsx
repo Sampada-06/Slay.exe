@@ -57,6 +57,7 @@ interface SpeechRecognitionLike {
 
 interface CitizenPortalProps {
   lang: UiLang;
+  userEmail?: string | null;
 }
 
 const QUICK_SUGGESTIONS = [
@@ -190,7 +191,7 @@ function friendlyStatusLine(g: GrievanceItem): string {
   return `We've logged your complaint and sent it to ${dept}.`;
 }
 
-export function CitizenPortal({ lang }: CitizenPortalProps) {
+export function CitizenPortal({ lang, userEmail }: CitizenPortalProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([
     { role: "assistant", content: t(lang, "welcomeGreeting") },
   ]);
@@ -201,12 +202,19 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
   const [speakingIdx, setSpeakingIdx] = useState<number | null>(null);
   const [beforePhoto, setBeforePhoto] = useState<{ name: string; dataUrl: string } | null>(null);
   const [citizenEmail, setCitizenEmail] = useState<string>(() => {
+    if (userEmail) return userEmail;
     try {
       return localStorage.getItem("complain_solver_citizen_email") || "";
     } catch {
       return "";
     }
   });
+
+  useEffect(() => {
+    if (userEmail && !citizenEmail) {
+      setCitizenEmail(userEmail);
+    }
+  }, [userEmail]);
   const [photoPromptDismissed, setPhotoPromptDismissed] = useState(false);
   const [cardPhotos, setCardPhotos] = useState<Record<string, { filename: string; data_url: string } | null>>({});
   const photoInputRef = useRef<HTMLInputElement | null>(null);

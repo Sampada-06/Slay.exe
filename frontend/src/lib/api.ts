@@ -2,6 +2,7 @@ export interface UserSummary {
   id: number;
   name: string;
   mobile: string;
+  email?: string | null;
   role: "citizen" | "worker" | "officer" | "admin";
   department_id: string | null;
   department_name?: string | null;
@@ -304,22 +305,22 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
-  login(mobile: string, password: string) {
+  login(mobile: string, password: string, email?: string) {
     return request<LoginResponse>("/api/auth/login", {
       method: "POST",
-      body: JSON.stringify({ mobile, password }),
+      body: JSON.stringify({ mobile, password, email: email || null }),
     });
   },
-  firebaseLogin(id_token: string, name?: string) {
+  firebaseLogin(id_token: string, name?: string, email?: string) {
     return request<LoginResponse>("/api/auth/firebase-login", {
       method: "POST",
-      body: JSON.stringify({ id_token, name: name || null }),
+      body: JSON.stringify({ id_token, name: name || null, email: email || null }),
     });
   },
-  register(name: string, mobile: string, password: string) {
+  register(name: string, mobile: string, password: string, email?: string) {
     return request<LoginResponse>("/api/auth/register", {
       method: "POST",
-      body: JSON.stringify({ name, mobile, password }),
+      body: JSON.stringify({ name, mobile, password, email: email || null }),
     });
   },
   me() {

@@ -23,18 +23,21 @@ _MOBILE_RE = re.compile(r"^\+?\d{10,15}$")
 class LoginRequest(BaseModel):
     mobile: str = Field(..., min_length=6, max_length=20)
     password: str = Field(..., min_length=4, max_length=128)
+    email: str | None = Field(default=None, max_length=180)
 
 
 class RegisterRequest(BaseModel):
     name: str = Field(..., min_length=2, max_length=120)
     mobile: str = Field(..., min_length=10, max_length=20)
     password: str = Field(..., min_length=6, max_length=128)
+    email: str | None = Field(default=None, max_length=180)
 
 
 class UserSummary(BaseModel):
     id: int
     name: str
     mobile: str
+    email: str | None = None
     role: str
     department_id: str | None = None
     department_name: str | None = None
@@ -100,9 +103,11 @@ def register(body: RegisterRequest, db: Session = Depends(get_db)) -> TokenRespo
             detail="An account with this mobile number already exists. Please sign in instead.",
         )
 
+    clean_email = (body.email or "").strip() or None
     user = User(
         name=clean_name,
         mobile=clean_mobile,
+        email=clean_email,
         password_hash=hash_password(body.password),
         role="citizen",
         department_id=None,
@@ -123,6 +128,7 @@ def register(body: RegisterRequest, db: Session = Depends(get_db)) -> TokenRespo
             id=user.id,
             name=user.name,
             mobile=user.mobile,
+            email=user.email,
             role=user.role,
             department_id=None,
             department_name=None,
@@ -141,6 +147,12 @@ def login(body: LoginRequest, db: Session = Depends(get_db)) -> TokenResponse:
     if not user.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is disabled")
 
+    clean_email = (body.email or "").strip()
+    if clean_email and "@" in clean_email and user.email != clean_email:
+        user.email = clean_email
+        db.commit()
+        db.refresh(user)
+
     token = create_access_token(
         subject=str(user.id),
         role=user.role,
@@ -152,6 +164,7 @@ def login(body: LoginRequest, db: Session = Depends(get_db)) -> TokenResponse:
             id=user.id,
             name=user.name,
             mobile=user.mobile,
+            email=user.email,
             role=user.role,
             department_id=user.department_id,
             department_name=_resolve_department_name(db, user.department_id),
@@ -162,6 +175,7 @@ def login(body: LoginRequest, db: Session = Depends(get_db)) -> TokenResponse:
 class FirebaseLoginRequest(BaseModel):
     id_token: str = Field(..., min_length=20)
     name: str | None = Field(default=None, max_length=120)
+    email: str | None = Field(default=None, max_length=180)
 
 
 _GOOGLE_CERTS_URL = "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com"
@@ -221,9 +235,11 @@ def firebase_login(body: FirebaseLoginRequest, db: Session = Depends(get_db)) ->
     )
     if user is None:
         clean_name = (body.name or "").strip() or f"Citizen {local_mobile[-4:]}"
+        clean_email = (body.email or "").strip() or None
         user = User(
             name=clean_name,
             mobile=local_mobile,
+            email=clean_email,
             password_hash=hash_password(secrets.token_urlsafe(16)),
             role="citizen",
             department_id=None,
@@ -234,6 +250,12 @@ def firebase_login(body: FirebaseLoginRequest, db: Session = Depends(get_db)) ->
         db.refresh(user)
     elif not user.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is disabled")
+    else:
+        clean_email = (body.email or "").strip()
+        if clean_email and "@" in clean_email and user.email != clean_email:
+            user.email = clean_email
+            db.commit()
+            db.refresh(user)
 
     token = create_access_token(
         subject=str(user.id),
@@ -246,6 +268,7 @@ def firebase_login(body: FirebaseLoginRequest, db: Session = Depends(get_db)) ->
             id=user.id,
             name=user.name,
             mobile=user.mobile,
+            email=user.email,
             role=user.role,
             department_id=user.department_id,
             department_name=_resolve_department_name(db, user.department_id),
@@ -262,6 +285,7 @@ def me(
         id=current_user.id,
         name=current_user.name,
         mobile=current_user.mobile,
+        email=current_user.email,
         role=current_user.role,
         department_id=current_user.department_id,
         department_name=_resolve_department_name(db, current_user.department_id),
