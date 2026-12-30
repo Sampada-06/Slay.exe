@@ -27,7 +27,7 @@ DEFAULT_SEED_USERS = [
     },
     {
         "name": "Vikram Joshi (Demo Officer - Water)",
-        "mobile": "9000000004",
+        "mobile": "9000000007",
         "role": "officer",
         "env_attr": "seed_officer_password",
         "department_id": "D002",
@@ -38,6 +38,13 @@ DEFAULT_SEED_USERS = [
         "role": "officer",
         "env_attr": "seed_officer_password",
         "department_id": "D003",
+    },
+    {
+        "name": "Anil Pawar (Demo Officer - Electricity)",
+        "mobile": "9000000008",
+        "role": "officer",
+        "env_attr": "seed_officer_password",
+        "department_id": "D005",
     },
     {
         "name": "Priya Nair (Demo Officer - Women Support)",

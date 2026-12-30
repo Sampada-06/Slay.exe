@@ -776,9 +776,13 @@ def admin_assign_department(
     if g is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Grievance not found")
 
-    dept = db.get(Department, body.department_id)
+    dept_id = body.department_id.strip().upper()
+    dept = db.execute(select(Department).where(Department.department_id == dept_id)).scalar_one_or_none()
     if dept is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Department not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Department '{dept_id}' not found. Run scripts/import_data.py to sync departments.",
+        )
 
     prev_dept = g.department_id or "Human Triage"
     g.department_id = dept.department_id
