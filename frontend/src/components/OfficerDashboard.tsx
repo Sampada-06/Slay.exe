@@ -395,10 +395,41 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
     }
   }
 
-  // Metric cards shared by Officer (dept-scoped) and Admin Overview (all depts)
+  // Metric cards shared by Officer (dept-scoped) and Admin Overview (all depts) — all 4 clickable!
+  const openFilteredQueue = (targetFilter: "ALL" | "SENSITIVE" | "ESCALATED") => {
+    setDeptFilter("");
+    setFilter(targetFilter);
+    onNavigate("QUEUE");
+  };
+
+  const openDuplicateGroups = () => {
+    const scrollToIncidents = () => {
+      document.getElementById("incident-groups-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    };
+    if (isAdmin && activeNav !== "OVERVIEW") {
+      onNavigate("OVERVIEW");
+      setTimeout(scrollToIncidents, 120);
+    } else if (!isAdmin && activeNav !== "INCIDENTS") {
+      onNavigate("INCIDENTS");
+    } else {
+      scrollToIncidents();
+    }
+  };
+
   const metricCards = (
     <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-      <Card className="border-slate-200/70 shadow-sm">
+      <Card
+        role="button"
+        tabIndex={0}
+        onClick={() => openFilteredQueue("ALL")}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            openFilteredQueue("ALL");
+          }
+        }}
+        className="cursor-pointer border-slate-200/70 shadow-sm transition-all hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+      >
         <CardContent className="flex items-center justify-between p-5">
           <div>
             <p className="text-xs font-medium text-slate-500">
@@ -407,6 +438,7 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
             <p className="mt-1 text-3xl font-bold tracking-tight text-slate-900">
               {stats?.total_grievances ?? "—"}
             </p>
+            <p className="mt-1 text-[10px] font-semibold text-indigo-700">View all →</p>
           </div>
           <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-800">
             <Activity className="h-5 w-5" />
@@ -414,13 +446,25 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
         </CardContent>
       </Card>
 
-      <Card className="border-slate-200/70 shadow-sm">
+      <Card
+        role="button"
+        tabIndex={0}
+        onClick={() => openFilteredQueue("SENSITIVE")}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            openFilteredQueue("SENSITIVE");
+          }
+        }}
+        className="cursor-pointer border-slate-200/70 shadow-sm transition-all hover:-translate-y-0.5 hover:border-red-300 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+      >
         <CardContent className="flex items-center justify-between p-5">
           <div>
             <p className="text-xs font-medium text-slate-500">{t(lang, "sensitiveCount")}</p>
             <p className="mt-1 text-3xl font-bold tracking-tight text-red-700">
               {stats?.sensitive_grievances ?? "—"}
             </p>
+            <p className="mt-1 text-[10px] font-semibold text-red-700">View sensitive →</p>
           </div>
           <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-red-50 text-red-600">
             <ShieldAlert className="h-5 w-5" />
@@ -428,13 +472,25 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
         </CardContent>
       </Card>
 
-      <Card className="border-slate-200/70 shadow-sm">
+      <Card
+        role="button"
+        tabIndex={0}
+        onClick={() => openFilteredQueue("ESCALATED")}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            openFilteredQueue("ESCALATED");
+          }
+        }}
+        className="cursor-pointer border-slate-200/70 shadow-sm transition-all hover:-translate-y-0.5 hover:border-amber-300 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+      >
         <CardContent className="flex items-center justify-between p-5">
           <div>
             <p className="text-xs font-medium text-slate-500">{t(lang, "openEscalations")}</p>
             <p className="mt-1 text-3xl font-bold tracking-tight text-amber-700">
               {stats?.open_escalations ?? "—"}
             </p>
+            <p className="mt-1 text-[10px] font-semibold text-amber-700">View escalated →</p>
           </div>
           <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-amber-50 text-amber-700">
             <AlertOctagon className="h-5 w-5" />
@@ -442,13 +498,25 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
         </CardContent>
       </Card>
 
-      <Card className="border-slate-200/70 shadow-sm">
+      <Card
+        role="button"
+        tabIndex={0}
+        onClick={openDuplicateGroups}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            openDuplicateGroups();
+          }
+        }}
+        className="cursor-pointer border-slate-200/70 shadow-sm transition-all hover:-translate-y-0.5 hover:border-teal-300 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
+      >
         <CardContent className="flex items-center justify-between p-5">
           <div>
             <p className="text-xs font-medium text-slate-500">{t(lang, "duplicateGroups")}</p>
             <p className="mt-1 text-3xl font-bold tracking-tight text-teal-800">
               {stats?.duplicate_incidents ?? "—"}
             </p>
+            <p className="mt-1 text-[10px] font-semibold text-teal-700">View groups →</p>
           </div>
           <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-teal-50 text-teal-700">
             <Layers className="h-5 w-5" />
@@ -960,7 +1028,7 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
           })()}
 
           {/* Incident Groups summary on Admin Overview */}
-          <div className="space-y-3">
+          <div id="incident-groups-section" className="scroll-mt-20 space-y-3">
             <h2 className="text-sm font-bold text-slate-800">{t(lang, "incidentsTab")}</h2>
             {incidentCards}
           </div>
