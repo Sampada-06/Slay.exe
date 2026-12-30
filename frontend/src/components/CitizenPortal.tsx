@@ -167,6 +167,7 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
   const [speakingIdx, setSpeakingIdx] = useState<number | null>(null);
   const [beforePhoto, setBeforePhoto] = useState<{ name: string; dataUrl: string } | null>(null);
   const [photoPromptDismissed, setPhotoPromptDismissed] = useState(false);
+  const [cardPhotos, setCardPhotos] = useState<Record<string, { filename: string; data_url: string } | null>>({});
   const photoInputRef = useRef<HTMLInputElement | null>(null);
 
   function handleSelectBeforePhoto(file: File | null) {
@@ -177,13 +178,54 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
     }
     const reader = new FileReader();
     reader.onload = () => {
-      const dataUrl = String(reader.result || "");
-      setBeforePhoto({ name: file.name, dataUrl });
-      setPhotoPromptDismissed(true);
-      setToast({ kind: "success", text: `Photo "${file.name}" attached to your complaint draft.` });
+      const rawUrl = String(reader.result || "");
+      // Gently compress/resize large phone photos so submit & Vercel proxy stay super fast
+      const img = new Image();
+      img.onload = () => {
+        const maxW = 1024;
+        const scale = img.width > maxW ? maxW / img.width : 1;
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          const compressed = canvas.toDataURL("image/jpeg", 0.78);
+          setBeforePhoto({ name: file.name.replace(/\.[^.]+$/, ".jpg"), dataUrl: compressed });
+        } else {
+          setBeforePhoto({ name: file.name, dataUrl: rawUrl });
+        }
+        setPhotoPromptDismissed(true);
+        setToast({ kind: "success", text: `Photo "${file.name}" attached to your complaint draft.` });
+      };
+      img.onerror = () => {
+        setBeforePhoto({ name: file.name, dataUrl: rawUrl });
+        setPhotoPromptDismissed(true);
+      };
+      img.src = rawUrl;
     };
     reader.onerror = () => setToast({ kind: "error", text: "Could not read image file." });
     reader.readAsDataURL(file);
+  }
+
+  function handleToggleCard(code: string) {
+    const willOpen = !expandedCodes[code];
+    toggleExpand(code);
+    if (willOpen && !(code in cardPhotos)) {
+      api
+        .getBeforePhoto(code)
+        .then((res) => {
+          setCardPhotos((prev) => ({
+            ...prev,
+            [code]: res.before_photo
+              ? { filename: res.before_photo.filename, data_url: res.before_photo.data_url }
+              : null,
+          }));
+        })
+        .catch(() => {
+          setCardPhotos((prev) => ({ ...prev, [code]: null }));
+        });
+    }
   }
 
   function handleNoPhotoClick() {
@@ -606,7 +648,7 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
       ai_summary: draft.description,
       confidence: draft.confidence,
       confirmed: true,
-      run_async: false,
+      run_async: true,
       client_request_id: reqId,
     };
 
@@ -625,21 +667,30 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
       const created = await api.createGrievance(payload);
       localStorage.removeItem("complain_solver_pending_submission");
       setPendingOfflinePayload(null);
-      await api.discardCurrentDraft().catch(() => {});
       setSavedServerDraft(null);
       const code = created.grievance.grievance_code;
-      if (beforePhoto) {
-        await api.uploadBeforePhoto(code, beforePhoto.dataUrl, beforePhoto.name).catch(() => {});
-      }
-      const msg = created.idempotent_replay
-        ? `Already submitted as ${code} (no duplicate created).`
-        : `Submitted ${code} — ${created.grievance.status} (${created.grievance.review_status_label})`;
-      setToast({ kind: "success", text: msg });
+      const attached = beforePhoto;
+
+      // Immediately clear draft & show live pipeline (do not block on background photo/draft cleanup!)
       subscribeToSse(code);
       setDraft(null);
       setBeforePhoto(null);
       setPhotoPromptDismissed(false);
       setMessages([{ role: "assistant", content: t(lang, "welcomeGreeting") }]);
+
+      const msg = created.idempotent_replay
+        ? `Already submitted as ${code} (no duplicate created).`
+        : `Submitted ${code} — processing live!`;
+      setToast({ kind: "success", text: msg });
+
+      // Upload attached photo & clear server draft in parallel in background
+      void api.discardCurrentDraft().catch(() => {});
+      if (attached) {
+        setCardPhotos((prev) => ({ ...prev, [code]: { filename: attached.name, data_url: attached.dataUrl } }));
+        void api.uploadBeforePhoto(code, attached.dataUrl, attached.name).catch((err) => {
+          console.error("Background before-photo upload failed:", err);
+        });
+      }
       await refreshMyGrievances();
     } catch (err) {
       console.error("Submission error:", err);
@@ -1247,39 +1298,46 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
                     key={g.grievance_code}
                     className="space-y-2.5 rounded-2xl bg-slate-50/70 p-4 text-xs transition-colors hover:bg-slate-50"
                   >
-                    {/* Level 1: Short title + single status chip */}
-                    <div className="flex items-start justify-between gap-2.5">
-                      <p className="line-clamp-1 min-w-0 flex-1 text-sm font-semibold text-slate-900">
-                        {shortTitle}
-                      </p>
-                      <Badge variant={chip.variant} className="shrink-0">
-                        {chip.isSensitive && <ShieldAlert className="h-3 w-3" />}
-                        {chip.label}
-                      </Badge>
-                    </div>
+                    {/* Level 1 & 2: Whole top section is clickable to open complaint + photo */}
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => handleToggleCard(g.grievance_code)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          handleToggleCard(g.grievance_code);
+                        }
+                      }}
+                      className="cursor-pointer space-y-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded-xl"
+                    >
+                      <div className="flex items-start justify-between gap-2.5">
+                        <p className="line-clamp-1 min-w-0 flex-1 text-sm font-semibold text-slate-900">
+                          {shortTitle}
+                        </p>
+                        <Badge variant={chip.variant} className="shrink-0">
+                          {chip.isSensitive && <ShieldAlert className="h-3 w-3" />}
+                          {chip.label}
+                        </Badge>
+                      </div>
 
-                    {/* Level 2: Department · Date (+ linked incident pill if grouped) + View details toggle */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
-                      <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-                        <span className="truncate">
-                          {deptLabel}
-                          {dateLabel ? ` · ${dateLabel}` : ""}
-                        </span>
-                        {g.incident_code && (
-                          <span className="inline-flex shrink-0 items-center rounded-full bg-indigo-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-indigo-700 ring-1 ring-indigo-200/70">
-                            Duplicate group · {g.incident_code}
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                        <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+                          <span className="truncate">
+                            {deptLabel}
+                            {dateLabel ? ` · ${dateLabel}` : ""}
                           </span>
-                        )}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => toggleExpand(g.grievance_code)}
-                        aria-expanded={isExpanded}
-                        className="inline-flex items-center gap-1 font-semibold text-indigo-700 hover:text-indigo-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-                      >
-                        {isExpanded ? "Hide details" : "View details"}
-                        {isExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-                      </button>
+                          {g.incident_code && (
+                            <span className="inline-flex shrink-0 items-center rounded-full bg-indigo-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-indigo-700 ring-1 ring-indigo-200/70">
+                              Duplicate group · {g.incident_code}
+                            </span>
+                          )}
+                        </span>
+                        <span className="inline-flex items-center gap-1 font-semibold text-indigo-700">
+                          {isExpanded ? "Hide details" : "View details"}
+                          {isExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                        </span>
+                      </div>
                     </div>
 
                     {/* Live Schema Update Prompt: ask ONLY for missing required fields without restarting */}
@@ -1385,6 +1443,28 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
                         <p className="text-xs leading-relaxed text-slate-700">
                           {friendlyStatusLine(g)}
                         </p>
+
+                        <div className="rounded-xl bg-white p-3 text-[11px] text-slate-700 shadow-sm">
+                          <p className="font-semibold text-slate-900">Your complaint</p>
+                          <p className="mt-1 break-words leading-relaxed">{g.complaint_text}</p>
+                          {cardPhotos[g.grievance_code] && (
+                            <div className="mt-2.5">
+                              <p className="mb-1 text-[10px] font-semibold text-slate-500">Attached before photo</p>
+                              <a
+                                href={cardPhotos[g.grievance_code]!.data_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-block"
+                              >
+                                <img
+                                  src={cardPhotos[g.grievance_code]!.data_url}
+                                  alt={cardPhotos[g.grievance_code]!.filename}
+                                  className="max-h-40 rounded-lg object-cover ring-1 ring-slate-200 transition-opacity hover:opacity-90"
+                                />
+                              </a>
+                            </div>
+                          )}
+                        </div>
 
                         {g.sensitive && (
                           <div className="flex items-center gap-1.5 rounded-xl bg-rose-50 px-3 py-2 text-[11px] font-medium text-rose-800">
