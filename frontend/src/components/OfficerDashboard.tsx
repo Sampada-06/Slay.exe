@@ -928,73 +928,72 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
             </CardContent>
           </Card>
 
-          {/* Admin-only: Recent Grievances across all departments (so new submissions appear immediately) */}
-          <Card className="border-slate-200/70 shadow-sm">
-            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 pb-3">
-              <CardTitle className="flex items-center gap-2 text-base">
-                <Activity className="h-4 w-4 text-indigo-700" />
-                Recent Grievances
-              </CardTitle>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => onNavigate("QUEUE")}
-                className="h-8 rounded-lg text-xs"
-              >
-                View All Grievances ({stats?.total_grievances ?? items.length})
-              </Button>
-            </CardHeader>
-            <CardContent className="space-y-2 text-xs">
-              {loading && items.length === 0 ? (
-                <CardSkeleton rows={3} />
-              ) : items.length === 0 ? (
-                <p className="py-4 text-center text-slate-500">No grievances submitted yet.</p>
-              ) : (
-                items.slice(0, 5).map((g) => (
-                  <div
-                    key={g.grievance_code}
-                    onClick={() => loadDetail(g.grievance_code)}
-                    className="flex cursor-pointer flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50/80 p-3 transition-colors hover:bg-indigo-50/50"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <p className="line-clamp-1 font-semibold text-slate-900">
-                        {g.ai_summary || g.complaint_text}
-                      </p>
-                      <p className="mt-0.5 text-[11px] text-slate-500">
-                        <span className="font-mono">{g.grievance_code}</span> ·{" "}
-                        {g.department_name || g.department_id || "Human Triage"} ·{" "}
-                        {g.broad_location_taluka || "Unknown taluka"}
-                      </p>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      {(() => {
-                        const handling = getHandlingStatus(g);
-                        return (
-                          <span
-                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                              handling.mode === "AI_HANDLED"
-                                ? "bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200"
-                                : handling.mode === "NEEDS_HUMAN"
-                                ? "bg-amber-50 text-amber-900 ring-1 ring-amber-200"
-                                : "bg-slate-100 text-slate-600"
-                            }`}
-                          >
-                            {handling.mode === "AI_HANDLED" ? (
-                              <Bot className="h-3 w-3" />
-                            ) : (
-                              <ShieldAlert className="h-3 w-3" />
-                            )}
-                            {handling.label}
-                          </span>
-                        );
-                      })()}
-                      <Badge variant={statusBadgeVariant(g.status)}>{g.status}</Badge>
-                    </div>
+          {/* Admin-only: Executive "Needs Attention" queue (routine cases stay with Department Officers) */}
+          {(() => {
+            const attentionItems = items.filter(
+              (g) =>
+                !g.department_id ||
+                g.sensitive ||
+                g.identity_hiding ||
+                g.status === "ESCALATED" ||
+                g.status === "REOPENED" ||
+                g.status === "DISPUTED"
+            );
+            return (
+              <Card className="border-amber-200/80 shadow-sm">
+                <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 pb-3">
+                  <div>
+                    <CardTitle className="flex items-center gap-2 text-base">
+                      <ShieldAlert className="h-4 w-4 text-amber-600" />
+                      Needs Supervisor Attention ({attentionItems.length})
+                    </CardTitle>
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      Only sensitive, escalated, disputed, or unassigned cases. Routine cases are handled by each department.
+                    </p>
                   </div>
-                ))
-              )}
-            </CardContent>
-          </Card>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => onNavigate("QUEUE")}
+                    className="h-8 rounded-lg text-xs"
+                  >
+                    View All ({stats?.total_grievances ?? items.length})
+                  </Button>
+                </CardHeader>
+                <CardContent className="space-y-2 text-xs">
+                  {loading && items.length === 0 ? (
+                    <CardSkeleton rows={3} />
+                  ) : attentionItems.length === 0 ? (
+                    <p className="rounded-xl bg-emerald-50/70 py-4 text-center font-medium text-emerald-800">
+                      All clear — no sensitive, escalated, or unassigned cases need supervisor action right now.
+                    </p>
+                  ) : (
+                    attentionItems.slice(0, 6).map((g) => (
+                      <div
+                        key={g.grievance_code}
+                        onClick={() => loadDetail(g.grievance_code)}
+                        className="flex cursor-pointer flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-50/50 p-3 ring-1 ring-amber-200/60 transition-colors hover:bg-amber-50"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="line-clamp-1 font-semibold text-slate-900">
+                            {g.ai_summary || g.complaint_text}
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-slate-600">
+                            <span className="font-mono">{g.grievance_code}</span> ·{" "}
+                            {g.department_name || g.department_id || "Unassigned"} ·{" "}
+                            {g.broad_location_taluka || "Unknown taluka"}
+                          </p>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <Badge variant={statusBadgeVariant(g.status)}>{g.status}</Badge>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </CardContent>
+              </Card>
+            );
+          })()}
 
           {/* Admin-only: Complaints Grouped by Department (Single-Dashboard View) */}
           {items.length > 0 && (() => {
@@ -2083,7 +2082,35 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                   </div>
                 </div>
 
-                {/* Uber-Style Field Worker Dispatch (Timed Offer + Duplicate-Safe) */}
+                {/* Field Worker Status (Full controls for Department Officer; Read-only summary for Admin) */}
+                {isAdmin ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200/80 bg-slate-50/70 px-4 py-3 text-xs">
+                    <span className="flex items-center gap-2 font-semibold text-slate-800">
+                      <UserCheck className="h-4 w-4 text-emerald-700" />
+                      Field Worker
+                    </span>
+                    {dispatchState?.current ? (
+                      <span className="text-slate-700">
+                        <span className="font-semibold">{dispatchState.current.worker_name}</span> ·{" "}
+                        <Badge
+                          variant={
+                            dispatchState.current.status === "ACCEPTED" || dispatchState.current.status === "COMPLETED"
+                              ? "success"
+                              : "warning"
+                          }
+                        >
+                          {dispatchState.current.status}
+                        </Badge>
+                      </span>
+                    ) : dispatchState?.linked_incident_worker ? (
+                      <span className="text-indigo-800">
+                        Linked to <strong>{dispatchState.linked_incident_worker.worker_name}</strong> (same incident)
+                      </span>
+                    ) : (
+                      <span className="text-slate-500">Managed by Department Officer</span>
+                    )}
+                  </div>
+                ) : (
                 <div className="space-y-2.5 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="flex items-center gap-2 text-xs font-bold text-slate-900">
@@ -2336,6 +2363,7 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                     </div>
                   )}
                 </div>
+                )}
 
                 {/* Extension 03: Linked Department Tasks (Collapsible) */}
                 <div className="rounded-2xl border border-slate-200/80 bg-white shadow-sm overflow-hidden">
@@ -2512,6 +2540,8 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
 
                   {showPhotoPanel && (
                     <div className="space-y-3 border-t border-slate-100 px-4 py-3.5">
+                      {!isAdmin && (
+                      <>
                       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                         <label className="flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-slate-300 bg-slate-50/60 px-3 py-3 text-center transition-colors hover:border-indigo-400 hover:bg-indigo-50/30">
                           <span className="text-xs font-semibold text-slate-700">Before photo</span>
@@ -2653,6 +2683,14 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                       <p className="text-[11px] text-slate-400">
                         AI checks assist review only — a human officer must approve every repair.
                       </p>
+                      </>
+                      )}
+
+                      {isAdmin && verifications.length === 0 && (
+                        <p className="text-xs text-slate-500">
+                          Waiting for field worker proof photos and department officer review.
+                        </p>
+                      )}
 
                       {verifications.length > 0 && (
                         <div className="space-y-2 pt-1">
