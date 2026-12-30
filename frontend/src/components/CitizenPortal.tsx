@@ -206,27 +206,90 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
     };
   }, []);
 
+  function pickBestVoice(voices: SpeechSynthesisVoice[], targetLang: string, hasDevanagari: boolean): SpeechSynthesisVoice | null {
+    const low = targetLang.toLowerCase();
+    const prefix = low.slice(0, 2);
+    // 1. Exact match (e.g. mr-IN, hi-IN, en-IN)
+    const exact =
+      voices.find((v) => v.lang.toLowerCase() === low && v.name.toLowerCase().includes("google")) ||
+      voices.find((v) => v.lang.toLowerCase() === low);
+    if (exact) return exact;
+    // 2. Same language prefix (e.g. mr, hi, en)
+    const sameLang = voices.find((v) => v.lang.toLowerCase().startsWith(prefix));
+    if (sameLang) return sameLang;
+    // 3. Devanagari fallback: Marathi & Hindi share Devanagari script, so hi-IN reads Marathi cleanly when no mr-IN voice is installed
+    if (hasDevanagari) {
+      const devanagariFallback =
+        voices.find((v) => v.lang.toLowerCase().startsWith("hi")) ||
+        voices.find((v) => v.lang.toLowerCase().startsWith("mr"));
+      if (devanagariFallback) return devanagariFallback;
+    }
+    return null;
+  }
+
   function handleSpeakMessage(index: number, text: string) {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) {
       setToast({ kind: "error", text: "Audio playback is not supported in this browser." });
       return;
     }
-    window.speechSynthesis.cancel();
+    const synth = window.speechSynthesis;
+    synth.cancel();
     if (speakingIdx === index) {
       setSpeakingIdx(null);
       return;
     }
-    const utter = new SpeechSynthesisUtterance(text);
-    utter.lang = speechLang;
-    const voices = window.speechSynthesis.getVoices();
-    const match =
-      voices.find((v) => v.lang.toLowerCase() === speechLang.toLowerCase()) ||
-      voices.find((v) => v.lang.toLowerCase().startsWith(speechLang.slice(0, 2).toLowerCase()));
-    if (match) utter.voice = match;
-    utter.onend = () => setSpeakingIdx(null);
-    utter.onerror = () => setSpeakingIdx(null);
-    setSpeakingIdx(index);
-    window.speechSynthesis.speak(utter);
+
+    const hasDevanagari = /[\u0900-\u097F]/.test(text);
+    const desiredLang = hasDevanagari
+      ? speechLang === "mr-IN" || lang === "mr"
+        ? "mr-IN"
+        : "hi-IN"
+      : speechLang;
+
+    const speakWithVoices = () => {
+      const voices = synth.getVoices();
+      const matchedVoice = pickBestVoice(voices, desiredLang, hasDevanagari);
+      if (hasDevanagari && !matchedVoice) {
+        setSpeakingIdx(null);
+        setToast({
+          kind: "error",
+          text: "No Marathi/Hindi voice is installed in this browser. Try Microsoft Edge (built-in Hindi & Marathi voices) or install a Hindi/Marathi speech pack.",
+        });
+        return;
+      }
+
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.lang = matchedVoice ? matchedVoice.lang : desiredLang;
+      if (matchedVoice) utter.voice = matchedVoice;
+      utter.rate = 0.95;
+      utter.onend = () => setSpeakingIdx(null);
+      utter.onerror = () => {
+        setSpeakingIdx(null);
+        setToast({
+          kind: "error",
+          text: "Could not play audio for this language in the current browser.",
+        });
+      };
+      setSpeakingIdx(index);
+      synth.resume();
+      synth.speak(utter);
+    };
+
+    if (synth.getVoices().length === 0) {
+      const onVoices = () => {
+        synth.removeEventListener("voiceschanged", onVoices);
+        speakWithVoices();
+      };
+      synth.addEventListener("voiceschanged", onVoices);
+      // Safety fallback in case voiceschanged never fires
+      setTimeout(() => {
+        synth.removeEventListener("voiceschanged", onVoices);
+        if (synth.getVoices().length > 0) speakWithVoices();
+      }, 600);
+      return;
+    }
+
+    speakWithVoices();
   }
   const [listening, setListening] = useState(false);
   const [sending, setSending] = useState(false);
