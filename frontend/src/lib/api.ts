@@ -664,6 +664,86 @@ export const api = {
       } | null;
     }>(`/api/grievances/${encodeURIComponent(code)}/before-photo`);
   },
+  listWorkers(department_id?: string) {
+    const qs = department_id ? `?department_id=${encodeURIComponent(department_id)}` : "";
+    return request<
+      Array<{
+        id: number;
+        name: string;
+        department_id: string;
+        mobile: string;
+        status: "AVAILABLE" | "BUSY" | "OFFLINE";
+        completed_count: number;
+      }>
+    >(`/api/workers${qs}`);
+  },
+  updateWorkerStatus(workerId: number, status: "AVAILABLE" | "BUSY" | "OFFLINE") {
+    return request<{
+      worker: {
+        id: number;
+        name: string;
+        department_id: string;
+        mobile: string;
+        status: "AVAILABLE" | "BUSY" | "OFFLINE";
+        completed_count: number;
+      };
+    }>(`/api/workers/${workerId}/status`, {
+      method: "PATCH",
+      body: JSON.stringify({ status }),
+    });
+  },
+  getGrievanceDispatch(code: string) {
+    return request<{
+      current: {
+        id: number;
+        worker_id: number;
+        worker_name: string;
+        status: string;
+        attempt_number: number;
+        offer_expires_at: string;
+        responded_at: string | null;
+      } | null;
+      linked_incident_worker: {
+        worker_name: string;
+        status: string;
+        linked_grievance_code: string;
+      } | null;
+      history: Array<{
+        id: number;
+        worker_id: number;
+        worker_name: string;
+        status: string;
+        attempt_number: number;
+        offer_expires_at: string;
+        responded_at: string | null;
+      }>;
+    }>(`/api/grievances/${encodeURIComponent(code)}/dispatch`);
+  },
+  triggerWorkerDispatch(code: string, timeout_seconds = 45) {
+    return request<{ status: string; message: string; worker_name?: string; offer_expires_at?: string }>(
+      `/api/grievances/${encodeURIComponent(code)}/dispatch`,
+      {
+        method: "POST",
+        body: JSON.stringify({ timeout_seconds }),
+      }
+    );
+  },
+  acceptDispatch(dispatchId: number) {
+    return request<{ status: string; message: string }>(`/api/dispatches/${dispatchId}/accept`, {
+      method: "POST",
+    });
+  },
+  timeoutDispatch(dispatchId: number) {
+    return request<{ message: string; next?: { status: string; message: string } }>(
+      `/api/dispatches/${dispatchId}/timeout`,
+      { method: "POST" }
+    );
+  },
+  completeDispatch(dispatchId: number) {
+    return request<{ status: string; message: string }>(`/api/dispatches/${dispatchId}/complete`, {
+      method: "POST",
+    });
+  },
   mockWebhookEvents() {
     return request<{ count: number; events: Array<Record<string, unknown>> }>(
       "/api/webhooks/mock-receiver/events"

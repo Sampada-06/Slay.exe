@@ -20,6 +20,7 @@ from backend.app.api.policies import router as policies_router
 from backend.app.api.tasks import router as tasks_router
 from backend.app.api.verification import router as verification_router
 from backend.app.api.webhooks import router as webhooks_router
+from backend.app.api.workers import router as workers_router
 from backend.app.core.config import get_settings
 from backend.app.db.session import SessionLocal, get_db, init_db
 from backend.app.llm.manager import LLMExhaustedError, LLMManager
@@ -107,6 +108,7 @@ app.include_router(policies_router)
 app.include_router(tasks_router)
 app.include_router(verification_router)
 app.include_router(webhooks_router)
+app.include_router(workers_router)
 
 
 class LLMTestRequest(BaseModel):

@@ -432,3 +432,33 @@ class FieldVerification(Base):
     needs_human_review: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     uploaded_by: Mapped[str] = mapped_column(String(64), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class FieldWorker(Base):
+    """Field worker belonging to a department with Uber-style live availability."""
+
+    __tablename__ = "field_workers"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    department_id: Mapped[str] = mapped_column(String(16), ForeignKey("departments.department_id"), nullable=False, index=True)
+    mobile: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)  # synthetic placeholder
+    status: Mapped[str] = mapped_column(String(16), default="AVAILABLE", nullable=False)  # AVAILABLE, BUSY, OFFLINE
+    completed_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class WorkerDispatch(Base):
+    """Timed Uber-style worker offer / accept / timeout / auto-reassign history."""
+
+    __tablename__ = "worker_dispatches"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    grievance_id: Mapped[int] = mapped_column(Integer, ForeignKey("grievances.id"), nullable=False, index=True)
+    incident_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("incidents.id"), nullable=True, index=True)
+    worker_id: Mapped[int] = mapped_column(Integer, ForeignKey("field_workers.id"), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)  # OFFERED, ACCEPTED, TIMED_OUT, DECLINED, COMPLETED
+    attempt_number: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    offer_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

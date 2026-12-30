@@ -192,11 +192,15 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
   const [assignDeptId, setAssignDeptId] = useState("");
   const [assigningDept, setAssigningDept] = useState(false);
   const [verifyingHuman, setVerifyingHuman] = useState(false);
+  const [workers, setWorkers] = useState<Awaited<ReturnType<typeof api.listWorkers>>>([]);
+  const [dispatchState, setDispatchState] = useState<Awaited<ReturnType<typeof api.getGrievanceDispatch>> | null>(null);
+  const [dispatchBusy, setDispatchBusy] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   async function loadCore() {
     setLoading(true);
     try {
-      const [s, list, incs, hs] = await Promise.all([
+      const [s, list, incs, hs, wrks] = await Promise.all([
         api.dashboardStats(),
         api.listGrievances(
           activeNav === "OVERVIEW"
@@ -209,11 +213,13 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
         ),
         api.listIncidents(),
         api.getHotspots().catch(() => null),
+        api.listWorkers().catch(() => []),
       ]);
       setStats(s);
       setItems(list);
       setIncidents(incs);
       if (hs) setHotspots(hs);
+      setWorkers(wrks);
     } catch (err) {
       console.error("Dashboard load error:", err);
       setToast({ kind: "error", text: "Could not load dashboard data. Please refresh." });
@@ -269,15 +275,17 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
     setSelectedCode(code);
     setUpdateMsg(null);
     try {
-      const [d, tks, vers, bp] = await Promise.all([
+      const [d, tks, vers, bp, disp] = await Promise.all([
         api.getGrievanceDetail(code),
         api.listTasks(code).catch(() => []),
         api.listVerifications(code).catch(() => []),
         api.getBeforePhoto(code).catch(() => ({ before_photo: null })),
+        api.getGrievanceDispatch(code).catch(() => null),
       ]);
       setDetail(d);
       setLinkedTasks(tks);
       setVerifications(vers);
+      setDispatchState(disp);
       setCitizenBeforePhoto(bp?.before_photo ? { filename: bp.before_photo.filename, data_url: bp.before_photo.data_url } : null);
       setShowTasksPanel(tks.length > 0);
       setShowPhotoPanel(vers.length > 0 || Boolean(bp?.before_photo));
@@ -306,6 +314,31 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
   useEffect(() => {
     loadCore();
   }, [filter, deptFilter, user.id, activeNav]);
+
+  // Live 1s countdown while a worker offer is active; auto-reloads when timer expires!
+  useEffect(() => {
+    const active = dispatchState?.current;
+    if (!active || active.status !== "OFFERED" || !selectedCode) return;
+    const id = window.setInterval(() => {
+      const now = Date.now();
+      setNowMs(now);
+      const exp = new Date(active.offer_expires_at).getTime();
+      if (now >= exp) {
+        window.clearInterval(id);
+        api
+          .getGrievanceDispatch(selectedCode)
+          .then((res) => {
+            setDispatchState(res);
+            void loadCore();
+            if (res.current?.status === "OFFERED") {
+              setToast({ kind: "success", text: `Timer expired — passed to ${res.current.worker_name}.` });
+            }
+          })
+          .catch(() => {});
+      }
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [dispatchState?.current?.id, dispatchState?.current?.status, selectedCode]);
 
   useEffect(() => {
     const onFocus = () => {
@@ -775,6 +808,52 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
       {!isAdmin && (
         <>
           {metricCards}
+          {workers.length > 0 && (
+            <Card className="border-slate-200/70 shadow-sm">
+              <CardHeader className="pb-2.5">
+                <CardTitle className="flex items-center justify-between text-sm">
+                  <span>Field Workers (click status to toggle)</span>
+                  <Badge variant="success">
+                    {workers.filter((w) => w.status === "AVAILABLE").length} available
+                  </Badge>
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="flex flex-wrap gap-2">
+                {workers.map((w) => {
+                  const next =
+                    w.status === "AVAILABLE" ? "BUSY" : w.status === "BUSY" ? "OFFLINE" : "AVAILABLE";
+                  return (
+                    <button
+                      key={w.id}
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await api.updateWorkerStatus(w.id, next);
+                          const refreshed = await api.listWorkers();
+                          setWorkers(refreshed);
+                        } catch {
+                          setToast({ kind: "error", text: "Could not update worker status." });
+                        }
+                      }}
+                      className={`inline-flex items-center gap-2 rounded-xl px-3 py-1.5 text-xs font-medium ring-1 transition-colors ${
+                        w.status === "AVAILABLE"
+                          ? "bg-emerald-50 text-emerald-900 ring-emerald-200 hover:bg-emerald-100"
+                          : w.status === "BUSY"
+                          ? "bg-amber-50 text-amber-900 ring-amber-200 hover:bg-amber-100"
+                          : "bg-slate-100 text-slate-600 ring-slate-200 hover:bg-slate-200"
+                      }`}
+                    >
+                      <span className="font-semibold">{w.name}</span>
+                      <span className="rounded-full bg-white/80 px-1.5 py-0.5 text-[10px] font-bold">
+                        {w.status}
+                      </span>
+                      <span className="text-[10px] opacity-70">{w.completed_count} done</span>
+                    </button>
+                  );
+                })}
+              </CardContent>
+            </Card>
+          )}
           {escalationStrip}
           {activeNav === "INCIDENTS" ? incidentCards : queueTable}
         </>
@@ -2002,6 +2081,171 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                       );
                     })()}
                   </div>
+                </div>
+
+                {/* Uber-Style Field Worker Dispatch (Timed Offer + Duplicate-Safe) */}
+                <div className="space-y-2.5 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="flex items-center gap-2 text-xs font-bold text-slate-900">
+                      <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700">
+                        <UserCheck className="h-4 w-4" />
+                      </span>
+                      Field Worker Dispatch
+                    </span>
+                    {dispatchState?.current && (
+                      <Badge
+                        variant={
+                          dispatchState.current.status === "ACCEPTED" || dispatchState.current.status === "COMPLETED"
+                            ? "success"
+                            : "warning"
+                        }
+                      >
+                        {dispatchState.current.status}
+                      </Badge>
+                    )}
+                  </div>
+
+                  {dispatchState?.linked_incident_worker && !dispatchState.current && (
+                    <div className="rounded-xl bg-indigo-50/80 px-3 py-2 text-xs text-indigo-900 ring-1 ring-indigo-200/70">
+                      Already assigned to{" "}
+                      <span className="font-bold">{dispatchState.linked_incident_worker.worker_name}</span> via{" "}
+                      <span className="font-mono">{dispatchState.linked_incident_worker.linked_grievance_code}</span>{" "}
+                      — same incident, so no duplicate worker is dispatched.
+                    </div>
+                  )}
+
+                  {!dispatchState?.current && !dispatchState?.linked_incident_worker && (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs text-slate-500">
+                        Auto-offer to the next available worker with a 45s accept timer.
+                      </p>
+                      <Button
+                        size="sm"
+                        disabled={dispatchBusy || !detail.grievance.department_id}
+                        onClick={async () => {
+                          setDispatchBusy(true);
+                          try {
+                            const r = await api.triggerWorkerDispatch(detail.grievance.grievance_code, 45);
+                            const fresh = await api.getGrievanceDispatch(detail.grievance.grievance_code);
+                            setDispatchState(fresh);
+                            setNowMs(Date.now());
+                            setToast({
+                              kind: r.status === "NO_WORKERS_AVAILABLE" ? "error" : "success",
+                              text: r.message,
+                            });
+                            void loadCore();
+                          } catch (err) {
+                            setToast({
+                              kind: "error",
+                              text: err instanceof Error ? err.message : "Could not dispatch worker.",
+                            });
+                          } finally {
+                            setDispatchBusy(false);
+                          }
+                        }}
+                        className="h-8 rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700"
+                      >
+                        {dispatchBusy ? "Offering..." : "Auto-Assign Worker"}
+                      </Button>
+                    </div>
+                  )}
+
+                  {dispatchState?.current && dispatchState.current.status === "OFFERED" && (() => {
+                    const leftSec = Math.max(
+                      0,
+                      Math.ceil((new Date(dispatchState.current.offer_expires_at).getTime() - nowMs) / 1000)
+                    );
+                    return (
+                      <div className="space-y-2 rounded-xl bg-amber-50/80 p-3 ring-1 ring-amber-200">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="font-semibold text-amber-950">
+                            Offered to {dispatchState.current.worker_name} (Attempt #{dispatchState.current.attempt_number})
+                          </span>
+                          <span className="font-mono text-xs font-bold text-amber-800">{leftSec}s left</span>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <Button
+                            size="sm"
+                            disabled={dispatchBusy}
+                            onClick={async () => {
+                              setDispatchBusy(true);
+                              try {
+                                const r = await api.acceptDispatch(dispatchState.current!.id);
+                                const fresh = await api.getGrievanceDispatch(detail.grievance.grievance_code);
+                                setDispatchState(fresh);
+                                setToast({ kind: "success", text: r.message });
+                                void loadCore();
+                              } finally {
+                                setDispatchBusy(false);
+                              }
+                            }}
+                            className="h-7 rounded-lg bg-emerald-600 px-3 text-[11px] font-semibold text-white hover:bg-emerald-700"
+                          >
+                            Accept Task
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={dispatchBusy}
+                            onClick={async () => {
+                              setDispatchBusy(true);
+                              try {
+                                const r = await api.timeoutDispatch(dispatchState.current!.id);
+                                const fresh = await api.getGrievanceDispatch(detail.grievance.grievance_code);
+                                setDispatchState(fresh);
+                                setNowMs(Date.now());
+                                setToast({ kind: "success", text: r.message });
+                                void loadCore();
+                              } finally {
+                                setDispatchBusy(false);
+                              }
+                            }}
+                            className="h-7 rounded-lg border-amber-300 bg-white px-3 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+                          >
+                            Simulate Timeout → Next Worker
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {dispatchState?.current && dispatchState.current.status === "ACCEPTED" && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-emerald-50/80 p-3 text-xs ring-1 ring-emerald-200">
+                      <span className="font-semibold text-emerald-950">
+                        Assigned to {dispatchState.current.worker_name} (working on site)
+                      </span>
+                      <Button
+                        size="sm"
+                        disabled={dispatchBusy}
+                        onClick={async () => {
+                          setDispatchBusy(true);
+                          try {
+                            const r = await api.completeDispatch(dispatchState.current!.id);
+                            const fresh = await api.getGrievanceDispatch(detail.grievance.grievance_code);
+                            setDispatchState(fresh);
+                            setToast({ kind: "success", text: r.message });
+                            void loadCore();
+                          } finally {
+                            setDispatchBusy(false);
+                          }
+                        }}
+                        className="h-7 rounded-lg bg-emerald-700 px-3 text-[11px] font-semibold text-white hover:bg-emerald-800"
+                      >
+                        Mark Task Done
+                      </Button>
+                    </div>
+                  )}
+
+                  {dispatchState && dispatchState.history.length > 0 && (
+                    <div className="space-y-1 pt-1 text-[11px] text-slate-600">
+                      {dispatchState.history.map((h) => (
+                        <p key={h.id}>
+                          Attempt #{h.attempt_number}: <span className="font-medium text-slate-800">{h.worker_name}</span> —{" "}
+                          {h.status}
+                        </p>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {/* Extension 03: Linked Department Tasks (Collapsible) */}
