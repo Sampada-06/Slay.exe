@@ -2210,29 +2210,92 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                   })()}
 
                   {dispatchState?.current && dispatchState.current.status === "ACCEPTED" && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-emerald-50/80 p-3 text-xs ring-1 ring-emerald-200">
-                      <span className="font-semibold text-emerald-950">
-                        Assigned to {dispatchState.current.worker_name} (working on site)
-                      </span>
-                      <Button
-                        size="sm"
-                        disabled={dispatchBusy}
-                        onClick={async () => {
-                          setDispatchBusy(true);
-                          try {
-                            const r = await api.completeDispatch(dispatchState.current!.id);
-                            const fresh = await api.getGrievanceDispatch(detail.grievance.grievance_code);
-                            setDispatchState(fresh);
-                            setToast({ kind: "success", text: r.message });
-                            void loadCore();
-                          } finally {
-                            setDispatchBusy(false);
-                          }
-                        }}
-                        className="h-7 rounded-lg bg-emerald-700 px-3 text-[11px] font-semibold text-white hover:bg-emerald-800"
-                      >
-                        Mark Task Done
-                      </Button>
+                    <div className="space-y-2.5 rounded-xl bg-emerald-50/80 p-3 text-xs ring-1 ring-emerald-200">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-emerald-950">
+                          Assigned to {dispatchState.current.worker_name} (working on site)
+                        </span>
+                      </div>
+
+                      {/* Worker uploads proof-of-work After photo right here */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white/80 p-2.5 ring-1 ring-emerald-200/70">
+                        <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-[11px] text-slate-700">
+                          <Camera className="h-4 w-4 shrink-0 text-emerald-700" />
+                          <span className="truncate">
+                            {afterFile
+                              ? `Worker photo: ${afterFile.name}`
+                              : "Upload worker's After photo (proof of work)"}
+                          </span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            onChange={(e) => setAfterFile(e.target.files?.[0] || null)}
+                            className="sr-only"
+                          />
+                        </label>
+                        <Button
+                          size="sm"
+                          disabled={dispatchBusy || verifyingPhotos}
+                          onClick={async () => {
+                            setDispatchBusy(true);
+                            try {
+                              // If worker attached an After photo and a Before photo exists, auto-run anti-spoofing verification!
+                              if (afterFile && (citizenBeforePhoto || beforeFile)) {
+                                setVerifyingPhotos(true);
+                                const readB64 = (file: File) =>
+                                  new Promise<string>((resolve, reject) => {
+                                    const reader = new FileReader();
+                                    reader.onload = () => resolve(String(reader.result || ""));
+                                    reader.onerror = () => reject(new Error("Could not read file"));
+                                    reader.readAsDataURL(file);
+                                  });
+                                const [b64Before, b64After] = await Promise.all([
+                                  beforeFile ? readB64(beforeFile) : Promise.resolve(citizenBeforePhoto!.data_url),
+                                  readB64(afterFile),
+                                ]);
+                                await api.verifyRepair(detail.grievance.grievance_code, {
+                                  before_image_b64: b64Before,
+                                  after_image_b64: b64After,
+                                  before_filename: beforeFile ? beforeFile.name : citizenBeforePhoto!.filename,
+                                  after_filename: afterFile.name,
+                                });
+                                const vers = await api.listVerifications(detail.grievance.grievance_code);
+                                setVerifications(vers);
+                                setShowPhotoPanel(true);
+                                setAfterFile(null);
+                              }
+                              const r = await api.completeDispatch(dispatchState.current!.id);
+                              const fresh = await api.getGrievanceDispatch(detail.grievance.grievance_code);
+                              setDispatchState(fresh);
+                              setToast({
+                                kind: "success",
+                                text: afterFile
+                                  ? `${dispatchState.current!.worker_name} submitted proof photo & completed task — officer review ready!`
+                                  : r.message,
+                              });
+                              void loadCore();
+                            } catch (err) {
+                              setToast({
+                                kind: "error",
+                                text: err instanceof Error ? err.message : "Could not complete worker task.",
+                              });
+                            } finally {
+                              setVerifyingPhotos(false);
+                              setDispatchBusy(false);
+                            }
+                          }}
+                          className="h-7 shrink-0 rounded-lg bg-emerald-700 px-3 text-[11px] font-semibold text-white hover:bg-emerald-800"
+                        >
+                          {dispatchBusy || verifyingPhotos
+                            ? "Submitting..."
+                            : afterFile
+                            ? "Submit Proof & Complete"
+                            : "Mark Task Done"}
+                        </Button>
+                      </div>
+                      <p className="text-[10px] text-emerald-900/80">
+                        Worker submits the After photo here; the department officer only reviews & approves the result below.
+                      </p>
                     </div>
                   )}
 
@@ -2408,9 +2471,9 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                         <Camera className="h-4 w-4" />
                       </span>
                       <span>
-                        Photo Verification
+                        Repair Proof Review
                         <span className="ml-1.5 text-xs font-normal text-slate-500">
-                          {verifications.length > 0 ? `${verifications.length} checked` : "Check repair proof"}
+                          {verifications.length > 0 ? `${verifications.length} checked` : "Worker proof check"}
                         </span>
                       </span>
                     </span>
