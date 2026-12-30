@@ -161,6 +161,10 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
   const [hotspots, setHotspots] = useState<Awaited<ReturnType<typeof api.getHotspots>> | null>(null);
   const [linkedTasks, setLinkedTasks] = useState<Awaited<ReturnType<typeof api.listTasks>>>([]);
   const [verifications, setVerifications] = useState<Awaited<ReturnType<typeof api.listVerifications>>>([]);
+  const [citizenBeforePhoto, setCitizenBeforePhoto] = useState<{
+    filename: string;
+    data_url: string;
+  } | null>(null);
   const [beforeFile, setBeforeFile] = useState<File | null>(null);
   const [afterFile, setAfterFile] = useState<File | null>(null);
   const [beforeLat, setBeforeLat] = useState("");
@@ -265,16 +269,18 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
     setSelectedCode(code);
     setUpdateMsg(null);
     try {
-      const [d, tks, vers] = await Promise.all([
+      const [d, tks, vers, bp] = await Promise.all([
         api.getGrievanceDetail(code),
         api.listTasks(code).catch(() => []),
         api.listVerifications(code).catch(() => []),
+        api.getBeforePhoto(code).catch(() => ({ before_photo: null })),
       ]);
       setDetail(d);
       setLinkedTasks(tks);
       setVerifications(vers);
+      setCitizenBeforePhoto(bp?.before_photo ? { filename: bp.before_photo.filename, data_url: bp.before_photo.data_url } : null);
       setShowTasksPanel(tks.length > 0);
-      setShowPhotoPanel(vers.length > 0);
+      setShowPhotoPanel(vers.length > 0 || Boolean(bp?.before_photo));
       setShowGpsFields(false);
       setAssignDeptId(d.grievance.department_id || "");
       const options = TRANSITION_OPTIONS[d.grievance.status] || [];
@@ -2108,9 +2114,22 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                         <label className="flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-slate-300 bg-slate-50/60 px-3 py-3 text-center transition-colors hover:border-indigo-400 hover:bg-indigo-50/30">
                           <span className="text-xs font-semibold text-slate-700">Before photo</span>
-                          <span className="max-w-full truncate text-[11px] text-slate-500">
-                            {beforeFile ? beforeFile.name : "Click to choose image"}
-                          </span>
+                          {citizenBeforePhoto && !beforeFile ? (
+                            <>
+                              <img
+                                src={citizenBeforePhoto.data_url}
+                                alt="Citizen before photo"
+                                className="h-14 w-20 rounded-lg object-cover ring-1 ring-emerald-300"
+                              />
+                              <span className="text-[10px] font-medium text-emerald-700">
+                                Attached by citizen (click to replace)
+                              </span>
+                            </>
+                          ) : (
+                            <span className="max-w-full truncate text-[11px] text-slate-500">
+                              {beforeFile ? beforeFile.name : "Click to choose image"}
+                            </span>
+                          )}
                           <input
                             type="file"
                             accept="image/*"
@@ -2142,9 +2161,9 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                         </button>
                         <Button
                           size="sm"
-                          disabled={!beforeFile || !afterFile || verifyingPhotos}
+                          disabled={(!beforeFile && !citizenBeforePhoto) || !afterFile || verifyingPhotos}
                           onClick={async () => {
-                            if (!beforeFile || !afterFile || !detail) return;
+                            if ((!beforeFile && !citizenBeforePhoto) || !afterFile || !detail) return;
                             setVerifyingPhotos(true);
                             const readB64 = (file: File) =>
                               new Promise<string>((resolve, reject) => {
@@ -2155,7 +2174,7 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                               });
                             try {
                               const [b64Before, b64After] = await Promise.all([
-                                readB64(beforeFile),
+                                beforeFile ? readB64(beforeFile) : Promise.resolve(citizenBeforePhoto!.data_url),
                                 readB64(afterFile),
                               ]);
                               const beforeGps =
@@ -2169,7 +2188,7 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                               await api.verifyRepair(detail.grievance.grievance_code, {
                                 before_image_b64: b64Before,
                                 after_image_b64: b64After,
-                                before_filename: beforeFile.name,
+                                before_filename: beforeFile ? beforeFile.name : citizenBeforePhoto!.filename,
                                 after_filename: afterFile.name,
                                 before_gps: beforeGps,
                                 after_gps: afterGps,

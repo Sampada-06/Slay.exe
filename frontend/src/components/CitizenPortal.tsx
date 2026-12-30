@@ -3,6 +3,7 @@ import { motion } from "framer-motion";
 import {
   AlertTriangle,
   Bot,
+  Camera,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -164,6 +165,38 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
     lang === "mr" ? "mr-IN" : lang === "hi" ? "hi-IN" : "en-IN"
   );
   const [speakingIdx, setSpeakingIdx] = useState<number | null>(null);
+  const [beforePhoto, setBeforePhoto] = useState<{ name: string; dataUrl: string } | null>(null);
+  const [photoPromptDismissed, setPhotoPromptDismissed] = useState(false);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+
+  function handleSelectBeforePhoto(file: File | null) {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      setToast({ kind: "error", text: "Please choose an image file (JPG, PNG, or WEBP)." });
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || "");
+      setBeforePhoto({ name: file.name, dataUrl });
+      setPhotoPromptDismissed(true);
+      setToast({ kind: "success", text: `Photo "${file.name}" attached to your complaint draft.` });
+    };
+    reader.onerror = () => setToast({ kind: "error", text: "Could not read image file." });
+    reader.readAsDataURL(file);
+  }
+
+  function handleNoPhotoClick() {
+    setPhotoPromptDismissed(true);
+    setMessages((prev) => [
+      ...prev,
+      { role: "user", content: "No photo" },
+      {
+        role: "assistant",
+        content: "No worries! Photos are completely optional — you can go ahead and confirm your complaint.",
+      },
+    ]);
+  }
 
   useEffect(() => {
     return () => {
@@ -435,6 +468,23 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
       return;
     }
 
+    if (
+      draft &&
+      !beforePhoto &&
+      !photoPromptDismissed &&
+      /^(no|nope|nah|nahi|no photo|नाही|नहीं)\b/i.test(text.trim())
+    ) {
+      setPhotoPromptDismissed(true);
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: "assistant",
+          content: "No worries! Photos are completely optional — you can go ahead and confirm your complaint.",
+        },
+      ]);
+      return;
+    }
+
     await sendConversationToIntake(nextMessages);
   }
 
@@ -515,12 +565,17 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
       await api.discardCurrentDraft().catch(() => {});
       setSavedServerDraft(null);
       const code = created.grievance.grievance_code;
+      if (beforePhoto) {
+        await api.uploadBeforePhoto(code, beforePhoto.dataUrl, beforePhoto.name).catch(() => {});
+      }
       const msg = created.idempotent_replay
         ? `Already submitted as ${code} (no duplicate created).`
         : `Submitted ${code} — ${created.grievance.status} (${created.grievance.review_status_label})`;
       setToast({ kind: "success", text: msg });
       subscribeToSse(code);
       setDraft(null);
+      setBeforePhoto(null);
+      setPhotoPromptDismissed(false);
       setMessages([{ role: "assistant", content: t(lang, "welcomeGreeting") }]);
       await refreshMyGrievances();
     } catch (err) {
@@ -668,6 +723,30 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
               </div>
             )}
 
+            {/* Optional friendly photo prompt once draft exists */}
+            {draft && !beforePhoto && !photoPromptDismissed && !sending && (
+              <div className="ml-9 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-indigo-100 bg-indigo-50/70 px-3.5 py-2.5 text-xs text-indigo-950">
+                <span>Do you have a photo of the problem? <span className="text-indigo-700/80">(Optional)</span></span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => photoInputRef.current?.click()}
+                    className="inline-flex items-center gap-1 rounded-full bg-indigo-700 px-3 py-1 text-[11px] font-semibold text-white hover:bg-indigo-800"
+                  >
+                    <Camera className="h-3 w-3" />
+                    Upload photo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleNoPhotoClick}
+                    className="rounded-full border border-indigo-200 bg-white px-3 py-1 text-[11px] font-medium text-indigo-800 hover:bg-indigo-100"
+                  >
+                    No photo
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Typing Indicator */}
             {sending && (
               <div className="flex items-center gap-2 pl-9 text-xs text-slate-600">
@@ -712,11 +791,61 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
             </div>
           )}
 
-          {/* Fixed Bottom Input Bar with Prominent Mic Button */}
+          {/* Shared hidden file input for both chat bar and draft card */}
+          <input
+            ref={photoInputRef}
+            type="file"
+            accept="image/*"
+            onChange={(e) => {
+              handleSelectBeforePhoto(e.target.files?.[0] || null);
+              e.target.value = "";
+            }}
+            className="hidden"
+          />
+
+          {/* Attached photo preview above chat bar (synced with Draft card) */}
+          {beforePhoto && (
+            <div className="flex items-center justify-between gap-2 border-t border-slate-100 bg-indigo-50/50 px-4 py-2 text-xs">
+              <div className="flex min-w-0 items-center gap-2">
+                <img
+                  src={beforePhoto.dataUrl}
+                  alt="Attached before photo"
+                  className="h-9 w-9 rounded-lg object-cover ring-1 ring-slate-200"
+                />
+                <span className="truncate font-medium text-slate-800">
+                  Before photo attached: {beforePhoto.name}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBeforePhoto(null)}
+                aria-label="Remove attached photo"
+                className="rounded p-1 text-slate-500 hover:bg-white hover:text-red-600"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+
+          {/* Fixed Bottom Input Bar with Prominent Mic & Camera Buttons */}
           <form
             onSubmit={handleSendTurn}
-            className="flex min-w-0 items-center gap-2.5 border-t border-slate-200/80 bg-white px-4 py-3"
+            className="flex min-w-0 items-center gap-2 border-t border-slate-200/80 bg-white px-4 py-3"
           >
+            <button
+              type="button"
+              onClick={() => photoInputRef.current?.click()}
+              aria-label="Attach optional before photo"
+              title="Attach photo (optional)"
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full border shadow-sm transition-colors ${
+                beforePhoto
+                  ? "border-teal-300 bg-teal-50 text-teal-700"
+                  : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-indigo-700"
+              }`}
+            >
+              <Camera className="h-4 w-4" />
+            </button>
+
             <div className="relative shrink-0">
               {listening && (
                 <span className="pointer-events-none absolute inset-0 animate-ping rounded-full bg-teal-400/60" />
@@ -899,6 +1028,41 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
                     <span className="text-[11px] font-medium text-amber-700">
                       Missing: {draft.missing_details.join(", ")}
                     </span>
+                  )}
+                </div>
+
+                {/* 2-way synced optional Before Photo inside Draft card */}
+                <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/60 p-2.5">
+                  {beforePhoto ? (
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <img
+                          src={beforePhoto.dataUrl}
+                          alt="Before photo preview"
+                          className="h-10 w-10 rounded-lg object-cover ring-1 ring-slate-200"
+                        />
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-semibold text-slate-800">{beforePhoto.name}</p>
+                          <p className="text-[10px] text-emerald-700">Synced with chat · optional</p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setBeforePhoto(null)}
+                        className="rounded-lg px-2 py-1 text-[11px] font-medium text-slate-500 hover:bg-white hover:text-red-600"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => photoInputRef.current?.click()}
+                      className="flex w-full items-center justify-center gap-2 py-1 text-xs font-medium text-slate-600 hover:text-indigo-700"
+                    >
+                      <Camera className="h-4 w-4" />
+                      Add Before Photo (Optional)
+                    </button>
                   )}
                 </div>
 

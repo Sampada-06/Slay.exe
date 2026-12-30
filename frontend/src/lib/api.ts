@@ -643,6 +643,27 @@ export const api = {
       body: JSON.stringify(payload),
     });
   },
+  uploadBeforePhoto(code: string, image_b64: string, filename: string) {
+    return request<{ attachment_id: number; filename: string; media_type: string; created_at: string | null }>(
+      `/api/grievances/${encodeURIComponent(code)}/before-photo`,
+      {
+        method: "POST",
+        body: JSON.stringify({ image_b64, filename }),
+      }
+    );
+  },
+  getBeforePhoto(code: string) {
+    return request<{
+      before_photo: {
+        attachment_id: number;
+        filename: string;
+        media_type: string;
+        data_url: string;
+        uploaded_by: string | null;
+        created_at: string | null;
+      } | null;
+    }>(`/api/grievances/${encodeURIComponent(code)}/before-photo`);
+  },
   mockWebhookEvents() {
     return request<{ count: number; events: Array<Record<string, unknown>> }>(
       "/api/webhooks/mock-receiver/events"
