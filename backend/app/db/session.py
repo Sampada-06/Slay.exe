@@ -26,7 +26,11 @@ def _ensure_additive_columns(target_engine) -> None:
     is_pg = str(target_engine.url).startswith("postgresql")
     json_type = "JSONB" if is_pg else "JSON"
     additions: dict[str, list[tuple[str, str]]] = {
+        "users": [
+            ("email", "VARCHAR(180)"),
+        ],
         "grievances": [
+            ("citizen_email", "VARCHAR(180)"),
             ("policy_version", "VARCHAR(20) DEFAULT 'V1'"),
             ("extra_fields_json", json_type),
             ("missing_schema_fields_json", json_type),

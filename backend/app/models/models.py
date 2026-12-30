@@ -54,6 +54,7 @@ class User(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     mobile: Mapped[str] = mapped_column(String(20), unique=True, index=True, nullable=False)
+    email: Mapped[str | None] = mapped_column(String(180), nullable=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     role: Mapped[str] = mapped_column(String(20), nullable=False, index=True)  # citizen, officer, admin
     department_id: Mapped[str | None] = mapped_column(
@@ -129,6 +130,7 @@ class Grievance(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     grievance_code: Mapped[str] = mapped_column(String(40), unique=True, index=True, nullable=False)
     citizen_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    citizen_email: Mapped[str | None] = mapped_column(String(180), nullable=True)
     complaint_text: Mapped[str] = mapped_column(Text, nullable=False)
     language: Mapped[str] = mapped_column(String(16), default="en", nullable=False)
 

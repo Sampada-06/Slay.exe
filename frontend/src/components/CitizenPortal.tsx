@@ -200,6 +200,13 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
   );
   const [speakingIdx, setSpeakingIdx] = useState<number | null>(null);
   const [beforePhoto, setBeforePhoto] = useState<{ name: string; dataUrl: string } | null>(null);
+  const [citizenEmail, setCitizenEmail] = useState<string>(() => {
+    try {
+      return localStorage.getItem("complain_solver_citizen_email") || "";
+    } catch {
+      return "";
+    }
+  });
   const [photoPromptDismissed, setPhotoPromptDismissed] = useState(false);
   const [cardPhotos, setCardPhotos] = useState<Record<string, { filename: string; data_url: string } | null>>({});
   const photoInputRef = useRef<HTMLInputElement | null>(null);
@@ -739,6 +746,7 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
       affected_population: draft.affected_population,
       sentiment: draft.sentiment,
       ai_summary: draft.description,
+      citizen_email: citizenEmail.trim() || undefined,
       confidence: draft.confidence,
       confirmed: true,
       run_async: true,
@@ -1249,6 +1257,28 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
                       Missing: {draft.missing_details.join(", ")}
                     </span>
                   )}
+                </div>
+
+                {/* Optional Email for confirmation copy & status notifications */}
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-slate-600">
+                    Email for confirmation &amp; updates (optional)
+                  </label>
+                  <input
+                    type="email"
+                    value={citizenEmail}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setCitizenEmail(val);
+                      try {
+                        localStorage.setItem("complain_solver_citizen_email", val);
+                      } catch {
+                        // ignore storage errors
+                      }
+                    }}
+                    placeholder="you@gmail.com (receive copy of your form & updates)"
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50/60 px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-600 focus:bg-white focus:outline-none"
+                  />
                 </div>
 
                 {/* 2-way synced optional Before Photo inside Draft card */}

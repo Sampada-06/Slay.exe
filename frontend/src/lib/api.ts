@@ -341,6 +341,7 @@ export const api = {
     affected_population: string;
     sentiment: string;
     ai_summary: string;
+    citizen_email?: string;
     confidence: number;
     confirmed: boolean;
     run_async?: boolean;

@@ -53,6 +53,13 @@ class Settings(BaseSettings):
     # Firebase Phone Auth (public project ID for ID token verification)
     firebase_project_id: str = "compliance-24381"
 
+    # Gmail SMTP (optional — falls back to SENT_MOCK when blank)
+    smtp_host: str = "smtp.gmail.com"
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from_name: str = "Complain Solver"
+
     # CORS (comma-separated origins, e.g. https://your-app.vercel.app)
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 

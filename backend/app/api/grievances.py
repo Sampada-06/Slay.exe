@@ -53,6 +53,10 @@ from backend.app.services.observability import (
     is_langfuse_configured,
     redact_pii,
 )
+from backend.app.services.email_service import (
+    send_status_update_email,
+    send_submission_confirmation_email,
+)
 from backend.app.services.policy_updater import (
     get_active_policy_version,
     get_required_schema_fields,
@@ -87,6 +91,7 @@ class CreateGrievanceRequest(BaseModel):
     )
     sentiment: str | None = None
     ai_summary: str | None = None
+    citizen_email: str | None = Field(default=None, max_length=180)
     confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     confirmed: bool = Field(
         default=False,
@@ -354,9 +359,13 @@ def create_grievance(
         for f in req_schema
         if f["required"] and not clean_extra.get(f["field_key"])
     ]
+    clean_email = (body.citizen_email or current_user.email or "").strip() or None
+    if clean_email and not current_user.email:
+        current_user.email = clean_email
     grievance = Grievance(
         grievance_code=code,
         citizen_id=current_user.id,
+        citizen_email=clean_email,
         complaint_text=body.complaint_text.strip(),
         language=body.language,
         category_id=body.category_id,
@@ -388,8 +397,18 @@ def create_grievance(
     db.commit()
     db.refresh(grievance)
 
+    def _bg_send_confirm(gid: int) -> None:
+        with SessionLocal() as bg_db:
+            g_bg = bg_db.get(Grievance, gid)
+            if g_bg and g_bg.citizen_email:
+                send_submission_confirmation_email(bg_db, g_bg, g_bg.citizen_email)
+
     if body.run_async:
-        background_tasks.add_task(_run_pipeline_in_background, grievance.id, body.affected_population)
+        def _bg_run_and_email(gid: int, pop: str | None) -> None:
+            _run_pipeline_in_background(gid, pop)
+            _bg_send_confirm(gid)
+
+        background_tasks.add_task(_bg_run_and_email, grievance.id, body.affected_population)
         return {"grievance": _serialize_grievance(grievance, db), "pipeline": {"status": "QUEUED"}}
 
     pipeline_result = run_grievance_pipeline(
@@ -400,6 +419,8 @@ def create_grievance(
         send_webhook_http=False,
     )
     db.refresh(grievance)
+    if grievance.citizen_email:
+        background_tasks.add_task(_bg_send_confirm, grievance.id)
     return {
         "grievance": _serialize_grievance(grievance, db),
         "pipeline": pipeline_result,
@@ -624,6 +645,13 @@ def confirm_resolution(
     )
     db.commit()
     db.refresh(g)
+    if g.citizen_email:
+        send_status_update_email(
+            db,
+            g,
+            event_label="Resolution confirmed and case closed",
+            note="Thank you for confirming the resolution.",
+        )
     return {"grievance": _serialize_grievance(g, db)}
 
 
@@ -753,6 +781,13 @@ def officer_update_status(
     )
     db.commit()
     db.refresh(g)
+    if g.citizen_email:
+        send_status_update_email(
+            db,
+            g,
+            event_label=f"Status updated to {body.to_status}",
+            note=body.resolution_text or body.reason,
+        )
     return {"grievance": _serialize_grievance(g, db)}
 
 
@@ -815,6 +850,13 @@ def admin_assign_department(
     )
     db.commit()
     db.refresh(g)
+    if g.citizen_email:
+        send_status_update_email(
+            db,
+            g,
+            event_label=f"Assigned to {dept.department_name} ({dept.department_id})",
+            note=body.reason,
+        )
     return {"grievance": _serialize_grievance(g, db)}
 
 
