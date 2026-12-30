@@ -971,11 +971,18 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
                       </Badge>
                     </div>
 
-                    {/* Level 2: Department · Date + View details toggle */}
+                    {/* Level 2: Department · Date (+ linked incident pill if grouped) + View details toggle */}
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
-                      <span className="truncate">
-                        {deptLabel}
-                        {dateLabel ? ` · ${dateLabel}` : ""}
+                      <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+                        <span className="truncate">
+                          {deptLabel}
+                          {dateLabel ? ` · ${dateLabel}` : ""}
+                        </span>
+                        {g.incident_code && (
+                          <span className="inline-flex shrink-0 items-center rounded-full bg-indigo-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-indigo-700 ring-1 ring-indigo-200/70">
+                            Duplicate group · {g.incident_code}
+                          </span>
+                        )}
                       </span>
                       <button
                         type="button"
