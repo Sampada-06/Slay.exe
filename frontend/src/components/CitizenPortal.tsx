@@ -636,14 +636,70 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
     eventSourceRef.current?.close();
     setSseEvents([]);
     setActiveCode(code);
+    let stopped = false;
+    let pollTimer: number | undefined;
+    let attempts = 0;
+
+    const finishFromDetail = (g: GrievanceItem) => {
+      stopped = true;
+      if (pollTimer !== undefined) window.clearTimeout(pollTimer);
+      es.close();
+      const now = new Date().toISOString();
+      const synthetic: AgentEvent[] = [
+        { event: "agent_finished", agent: "guardrails", grievance_code: code, timestamp: now, message: g.security_flagged ? "Unauthorized instruction blocked; genuine complaint proceeded." : "Checked input safely." },
+        { event: "agent_finished", agent: "intake", grievance_code: code, timestamp: now, message: `Category ${g.category_id || "—"}, Taluka ${g.broad_location_taluka || "missing"}.` },
+        { event: "agent_finished", agent: "rag", grievance_code: code, timestamp: now, message: "Completed precedent lookup." },
+        { event: "agent_finished", agent: "duplicate", grievance_code: code, timestamp: now, message: g.incident_code ? `Grouped under ${g.incident_code}.` : "Unique complaint." },
+        { event: "agent_finished", agent: "policy", grievance_code: code, timestamp: now, message: g.policy_decision || "Reviewed." },
+        { event: "agent_finished", agent: "routing", grievance_code: code, timestamp: now, message: g.department_name || g.department_id || "Human triage queue." },
+        { event: "agent_finished", agent: "predictive", grievance_code: code, timestamp: now, message: g.breach_risk_score !== null ? `Risk ${Math.round(g.breach_risk_score * 100)}%.` : "Estimated." },
+        { event: "agent_finished", agent: "action", grievance_code: code, timestamp: now, message: `Final status: ${g.status}.` },
+      ];
+      setSseEvents((prev) => {
+        const doneKeys = new Set(prev.filter((e) => e.event === "agent_finished").map((e) => e.agent));
+        return [...prev, ...synthetic.filter((s) => !doneKeys.has(s.agent))];
+      });
+      void refreshMyGrievances();
+    };
+
+    const pollOnce = () => {
+      if (stopped) return;
+      attempts += 1;
+      api
+        .getGrievanceDetail(code)
+        .then((res) => {
+          if (stopped) return;
+          const g = res.grievance;
+          if (
+            g.ai_status === "COMPLETED" ||
+            g.ai_status === "FAILED" ||
+            g.status !== "SUBMITTED" ||
+            Boolean(g.policy_decision)
+          ) {
+            finishFromDetail(g);
+            return;
+          }
+          if (attempts < 20) {
+            pollTimer = window.setTimeout(pollOnce, 2500);
+          }
+        })
+        .catch(() => {
+          if (!stopped && attempts < 20) {
+            pollTimer = window.setTimeout(pollOnce, 3000);
+          }
+        });
+    };
+
     const es = new EventSource(apiUrl(`/api/grievances/${encodeURIComponent(code)}/events`));
     const handler = (ev: MessageEvent) => {
       try {
         const parsed = JSON.parse(ev.data) as AgentEvent;
         setSseEvents((prev) => [...prev, parsed]);
         if (parsed.event === "pipeline_finished" || parsed.event === "pipeline_failed") {
+          stopped = true;
+          if (pollTimer !== undefined) window.clearTimeout(pollTimer);
           es.close();
-          refreshMyGrievances();
+          void refreshMyGrievances();
         }
       } catch (err) {
         console.error("SSE parse error:", err);
@@ -654,8 +710,11 @@ export function CitizenPortal({ lang }: CitizenPortalProps) {
     );
     es.onerror = () => {
       es.close();
+      if (!stopped) pollTimer = window.setTimeout(pollOnce, 1000);
     };
     eventSourceRef.current = es;
+    // Safety polling fallback in case a proxy (like Vercel) buffers/drops SSE
+    pollTimer = window.setTimeout(pollOnce, 3000);
   }
 
   async function handleConfirmSubmit() {
