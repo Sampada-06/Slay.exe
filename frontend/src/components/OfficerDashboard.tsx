@@ -192,6 +192,7 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
   const [assignDeptId, setAssignDeptId] = useState("");
   const [assigningDept, setAssigningDept] = useState(false);
   const [verifyingHuman, setVerifyingHuman] = useState(false);
+  const [showFullForm, setShowFullForm] = useState(false);
   const [workers, setWorkers] = useState<Awaited<ReturnType<typeof api.listWorkers>>>([]);
   const [dispatchState, setDispatchState] = useState<Awaited<ReturnType<typeof api.getGrievanceDispatch>> | null>(null);
   const [dispatchBusy, setDispatchBusy] = useState(false);
@@ -290,6 +291,7 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
       setShowTasksPanel(tks.length > 0);
       setShowPhotoPanel(vers.length > 0 || Boolean(bp?.before_photo));
       setShowGpsFields(false);
+      setShowFullForm(false);
       setAssignDeptId(d.grievance.department_id || "");
       const options = TRANSITION_OPTIONS[d.grievance.status] || [];
       setNextStatus(options[0] || "IN_PROGRESS");
@@ -1696,8 +1698,58 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                     },
                   ];
 
+                  const lifecycleSteps = [
+                    { label: "Submitted", done: true },
+                    { label: "AI Checked", done: Boolean(detail.grievance.policy_decision) },
+                    { label: "Department Assigned", done: Boolean(detail.grievance.department_id) },
+                    {
+                      label: "Worker Assigned",
+                      done: Boolean(
+                        dispatchState?.current &&
+                          ["ACCEPTED", "COMPLETED"].includes(dispatchState.current.status)
+                      ) || Boolean(dispatchState?.linked_incident_worker),
+                    },
+                    { label: "Proof Checked", done: verifications.length > 0 },
+                    {
+                      label: "Citizen Confirmed",
+                      done: ["RESOLVED", "CLOSED"].includes(detail.grievance.status),
+                    },
+                  ];
+                  const doneCount = lifecycleSteps.filter((s) => s.done).length;
+
                   return (
                     <div className="space-y-3">
+                      {/* Clean 6-Step Progress Checklist (Completed vs Pending) */}
+                      <div className="space-y-2.5 rounded-2xl bg-white p-4 ring-1 ring-slate-200/80">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-xs font-bold text-slate-900">Case Progress</p>
+                          <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[10px] font-semibold text-indigo-800">
+                            {doneCount} / {lifecycleSteps.length} completed
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+                          {lifecycleSteps.map((st, idx) => (
+                            <div
+                              key={st.label}
+                              className={`flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-medium ${
+                                st.done
+                                  ? "bg-emerald-50 text-emerald-900 ring-1 ring-emerald-200/70"
+                                  : "bg-slate-50 text-slate-500 ring-1 ring-slate-200/60"
+                              }`}
+                            >
+                              {st.done ? (
+                                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                              ) : (
+                                <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border border-slate-300 text-[9px] text-slate-400">
+                                  {idx + 1}
+                                </span>
+                              )}
+                              <span className="truncate">{st.label}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
                       {/* Prominent AI vs Human Decision Banner */}
                       <div
                         className={`flex items-start gap-3 rounded-2xl p-3.5 ring-1 ${
@@ -1814,9 +1866,55 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                         </div>
                       </div>
 
-                      {/* Plain-English 7-Step Vertical Timeline */}
+                      {/* Collapsible "View Form & AI Steps" Toggle (keeps drawer calm & uncluttered!) */}
+                      <button
+                        type="button"
+                        onClick={() => setShowFullForm((v) => !v)}
+                        className="flex w-full items-center justify-between rounded-2xl border border-slate-200/80 bg-white px-4 py-2.5 text-xs font-semibold text-indigo-800 shadow-sm transition-colors hover:bg-indigo-50/40"
+                      >
+                        <span>
+                          {showFullForm ? "Hide Form & AI Check Steps" : "View Form & Full AI Check Steps"}
+                        </span>
+                        {showFullForm ? (
+                          <ChevronUp className="h-4 w-4 text-slate-400" />
+                        ) : (
+                          <ChevronDown className="h-4 w-4 text-slate-400" />
+                        )}
+                      </button>
+
+                      {/* Plain-English 7-Step Vertical Timeline (inside View Form toggle) */}
+                      {showFullForm && (
                       <div className="space-y-2 rounded-2xl bg-white p-4 ring-1 ring-slate-200/80">
                         <p className="text-xs font-bold uppercase tracking-wide text-slate-500">
+                          Full Submitted Form
+                        </p>
+                        <div className="grid grid-cols-2 gap-2 rounded-xl bg-slate-50/70 p-3 text-[11px] sm:grid-cols-3">
+                          <div>
+                            <span className="text-slate-500">Reference ID</span>
+                            <p className="font-mono font-semibold text-slate-900">{detail.grievance.grievance_code}</p>
+                          </div>
+                          <div>
+                            <span className="text-slate-500">Category</span>
+                            <p className="font-semibold text-slate-900">{detail.grievance.category_id || "Human Triage"}</p>
+                          </div>
+                          <div>
+                            <span className="text-slate-500">Location</span>
+                            <p className="font-semibold text-slate-900">{detail.grievance.broad_location_taluka || "Missing"}</p>
+                          </div>
+                          <div>
+                            <span className="text-slate-500">Urgency</span>
+                            <p className="font-semibold text-slate-900">{detail.grievance.priority}</p>
+                          </div>
+                          <div>
+                            <span className="text-slate-500">Language</span>
+                            <p className="font-semibold uppercase text-slate-900">{detail.grievance.language}</p>
+                          </div>
+                          <div>
+                            <span className="text-slate-500">Submitted</span>
+                            <p className="font-semibold text-slate-900">{formatShortTime(detail.grievance.created_at)}</p>
+                          </div>
+                        </div>
+                        <p className="pt-2 text-xs font-bold uppercase tracking-wide text-slate-500">
                           How AI Checked This Complaint
                         </p>
                         <div className="space-y-2">
@@ -1860,6 +1958,7 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                           ))}
                         </div>
                       </div>
+                      )}
                     </div>
                   );
                 })()}
