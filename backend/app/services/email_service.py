@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from backend.app.core.config import get_settings
 from backend.app.models.models import Department, Grievance, Notification
+from backend.app.services.whatsapp_service import send_grievance_whatsapp
 
 logger = logging.getLogger("complain_solver.email")
 
@@ -126,6 +127,15 @@ def send_submission_confirmation_email(db: Session, grievance: Grievance, to_ema
         )
     )
     db.commit()
+    try:
+        send_grievance_whatsapp(
+            db,
+            grievance,
+            event_label="Complaint received",
+            note=f"Category: {grievance.category_id or 'Human Triage'} | Location: {loc}",
+        )
+    except Exception as exc:
+        logger.warning("WhatsApp confirmation skipped for %s: %s", grievance.grievance_code, exc)
     return status_label
 
 
@@ -181,4 +191,8 @@ def send_status_update_email(
         )
     )
     db.commit()
+    try:
+        send_grievance_whatsapp(db, grievance, event_label=event_label, note=note)
+    except Exception as exc:
+        logger.warning("WhatsApp status update skipped for %s: %s", grievance.grievance_code, exc)
     return status_label

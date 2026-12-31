@@ -1,14 +1,11 @@
 # Complain Solver
 
-**Agentic AI Grievance Redressal Ecosystem** for district/college grievance management — supporting conversational text and voice intake in **English, Hindi (हिंदी), and Marathi (मराठी)**, deterministic policy guardrails, multilingual Case Memory (RAG), duplicate incident grouping, pre-breach SLA escalation, and full **Langfuse Cloud** observability.
-
-See [SPEC.md](SPEC.md) for the single source of truth, [docs/data_profile.md](docs/data_profile.md) for the raw dataset profile, and [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md) for the 2–5 minute hackathon demo script.
+**Agentic AI Grievance Redressal Ecosystem** for district and municipal grievance management — built for **HackFusion 4.0**. Supports multilingual chat and voice intake (**English, हिंदी, मराठी**), a **7-agent LangGraph pipeline**, deterministic safety guardrails, **Uber-style Field Worker Dispatch**, before/after photo verification, live policy updates, email notifications, and full **Langfuse Cloud** observability.
 
 ### Live Deployment
 - **Frontend (Vercel)**: https://complain-solver.vercel.app
 - **Backend API Health (Render)**: https://complain-solver-api.onrender.com/health
-- **Database**: Neon PostgreSQL (Singapore region)
-- **Public Langfuse Trace**: `TODO: paste your public Langfuse trace link here (test it in an Incognito window before submission!)`
+- **Database**: Neon PostgreSQL (prod) / SQLite (local)
 
 ---
 
@@ -16,168 +13,169 @@ See [SPEC.md](SPEC.md) for the single source of truth, [docs/data_profile.md](do
 
 ```mermaid
 flowchart LR
-    UI["React + Vite + Tailwind + shadcn/ui<br/>(Citizen Portal & Officer Dashboard)"]
-    API["FastAPI Backend + SQLAlchemy<br/>(SQLite / PostgreSQL)"]
-    LG["LangGraph Multi-Agent Pipeline"]
+    C["Citizen Portal<br/>(Chat, Voice, Photos, Offline Queue)"]
+    O["Department Officer Portal<br/>(Dispatch Workers, Deadlines, Proof Review)"]
+    W["Field Worker Portal<br/>(45s Timed Offers, Before/After Proof)"]
+    A["Admin Supervisor Portal<br/>(Live Policies, Hotspots, Hold/Reject)"]
+    API["FastAPI Backend + SQLAlchemy"]
+    LG["LangGraph 7-Agent Pipeline"]
     LLM["Central LLM Manager<br/>(Gemini -> Groq -> OpenRouter -> Ollama)"]
-    VDB["ChromaDB Persistent Vector Store<br/>(Gemini / Local Multilingual Embeddings)"]
-    LF["Langfuse Cloud v3<br/>(Public Traces + PII Redaction)"]
-    WH["Mock / n8n-Compatible Webhook"]
-    SLA["Pre-Breach SLA Scheduler<br/>(Background Loop)"]
+    VDB["ChromaDB Vector Store<br/>(Multilingual Embeddings)"]
+    LF["Langfuse Cloud v3<br/>(Traces + PII Redaction)"]
+    MAIL["Gmail SMTP<br/>(Milestone Emails)"]
+    AUTH["JWT + Firebase Phone OTP"]
 
-    UI <-->|"JWT + REST + SSE"| API
+    C <--> API
+    O <--> API
+    W <--> API
+    A <--> API
+    API <--> AUTH
     API --> LG
-    LG -->|"Intake (thinking=0)"| LLM
-    LG <-->|"Category-Filtered RAG & Duplicate"| VDB
-    LG -->|"Audit, Status, Escalations"| API
-    LG -->|"Spans + Generations"| LF
-    LG --> WH
-    SLA -->|"Near-Deadline / High-Risk"| API
-    SLA --> WH
+    LG --> LLM
+    LG <--> VDB
+    LG --> LF
+    API --> MAIL
 ```
-
-### 7-Agent Pipeline (`backend/app/agents/`)
-1. **Intake (`intake.py` — LLM)**: 1 structured-output call per chat turn (`thinking_budget=0` on Gemini) extracting language, category, description, taluka/locality, urgency, sentiment, affected population, and missing details. Replies in the citizen's language. **Never invents a location; never submits without explicit citizen confirmation.**
-2. **RAG / Case Memory (`rag.py`)**: Queries ChromaDB filtered by `category_id` (falling back to `department_id` or explicitly noted unfiltered search when category is unknown). Retrieved cases are supporting evidence only, never the final decision.
-3. **Duplicate Detection (`duplicate.py`)**: Uses the single shared query embedding + same `category_id` + same `broad_location_taluka` + 14-day window to group related complaints under one Root Incident ID (`INC-...`). **Never deletes, discards, or merges grievances** — every reporter keeps their own `GRV-...` reference number and independent status updates. Skips grouping if taluka is missing.
-4. **Policy (`policy.py` — Deterministic Python, NO LLM)**: Reads `grievance_category_master` from the database as source of truth:
-   - `sensitive=True` or `identity_hiding=True` -> **`HUMAN_REVIEW`** (`POLICY_SENSITIVE_MANDATORY_HUMAN_REVIEW` / `POLICY_IDENTITY_HIDING_MANDATORY_HUMAN_REVIEW`). **Sensitive cases are NEVER auto-resolved or auto-closed.**
-   - Unknown category -> **`HUMAN_REVIEW`** (`POLICY_UNKNOWN_CATEGORY`).
-   - Missing taluka -> **`HUMAN_REVIEW`** (`POLICY_MISSING_LOCATION`).
-   - Embedding service failure -> **`HUMAN_REVIEW`** (`POLICY_EMBEDDING_FAILED_HUMAN_REVIEW`).
-   - `confidence < 0.75` -> **`HUMAN_REVIEW`** (`POLICY_LOW_CONFIDENCE`).
-   - Otherwise -> **`AUTO_RESOLVE_ELIGIBLE`** (`POLICY_ROUTINE_AUTO_RESOLVE_ELIGIBLE`): drafts a resolution update (`request logged and routed, field inspection pending`) from resolved RAG precedents and moves status to `RESOLUTION_SUBMITTED`. Citizen confirms (`CLOSED`) or disputes (`DISPUTED` -> auto `REOPENED`). **AI never closes on its own authority.**
-   - Priority reflects severity, urgency, and affected population — never raw submission count.
-5. **Routing (`routing.py` — Deterministic Python, NO LLM)**: Maps category -> department via master sheet and verifies taluka jurisdiction against the 16 talukas in `department_directory.csv`. Never invents a department.
-6. **Predictive Intelligence (`predictive.py`)**: Estimates SLA breach risk (`0.0`–`1.0`) from historical resolution-time distributions vs `sla_days` + live department open queue load. Raises pre-breach escalations and surfaces supervisor bottleneck insights.
-7. **Action (`action.py`)**: Validates every status transition against the state machine, records `status_history`, writes mandatory `AI_SYSTEM` audit logs (`{actor:"AI_SYSTEM", model, confidence, timestamp, reasoning}`), creates assignments/escalations/simulated notifications, and dispatches n8n-compatible mock webhooks.
 
 ---
 
-## Setup From a Fresh Clone
+## End-to-End Role Workflow
+
+1. **Citizen** submits a complaint in English, Hindi, or Marathi (text or mic, optional **Before** photo, works offline with auto-retry). Receives a `GRV-...` reference number and email confirmation.
+2. **7-Agent AI Pipeline** runs security guardrails, extracts structured details, checks past cases (RAG), groups duplicates under one Incident ID (`INC-...`), applies deterministic policy rules, assigns the responsible department, and estimates SLA delay risk.
+3. **Department Officer** reviews complaints scoped to their department, sets a **Work deadline**, and clicks **Auto-Assign Worker** to offer the job to an available field worker with a 45-second timer (auto-rotates if timed out).
+4. **Field Worker** logs into their dedicated **Worker Portal**, sees the **Deadline** and citizen photo, accepts the job, completes the repair, and uploads **Before/After** photos + work description. AI checks the photos immediately (`Matched` / `Uncertain` / `Suspicious`).
+5. **Officer Proof Review**: If proof is `Matched`, it proceeds to `RESOLUTION_SUBMITTED`. If `Suspicious` or `Uncertain`, the officer has **both** options: **Verified Manually — Pass to Citizen & Admin** or **Send Back to Worker**.
+6. **Citizen** checks the update and either **Confirms** (`CLOSED`) or **Disputes** (`DISPUTED` -> auto `REOPENED` & escalated).
+7. **Admin (Main Supervisor)** oversees all departments from one dashboard, manages live policy updates, monitors recurring hotspots & SLA escalations, **Holds / Rejects** suspicious applications (with mandatory reason logged & emailed), and can **Reject Proof & Send Back to Worker** without unfairly closing a citizen's case.
+
+---
+
+## 7-Agent Pipeline (`backend/app/agents/`)
+
+1. **Intake (`intake.py` — LLM)**: Structured extraction of language, category, taluka/locality, urgency, sentiment, and missing fields. Never invents a location; never submits without citizen confirmation.
+2. **RAG / Case Memory (`rag.py`)**: Queries ChromaDB filtered by category to retrieve supporting historical precedents.
+3. **Duplicate Detection (`duplicate.py`)**: Groups similar issues in the same taluka within 14 days under one Root Incident ID (`INC-...`). Every citizen keeps their own `GRV-...` ID and status updates.
+4. **Policy (`policy.py` — Deterministic Python, no LLM)**: Sensitive or identity-hiding cases, unknown category, missing location, embedding failure, or low confidence always go to **`HUMAN_REVIEW`**. Routine high-confidence cases draft updates to `RESOLUTION_SUBMITTED` (AI never closes a case on its own).
+5. **Routing (`routing.py` — Deterministic Python, no LLM)**: Maps category -> department and verifies taluka jurisdiction.
+6. **Predictive Intelligence (`predictive.py`)**: Estimates SLA breach risk (`0.0`–`1.0`) from historical data + live queue load.
+7. **Action (`action.py`)**: Validates state-machine transitions, writes `AI_SYSTEM` audit logs, sends notifications/emails, and dispatches webhooks.
+
+---
+
+## All 7 HackFusion 4.0 Extensions (Implemented)
+
+| # | Extension | Key Capability |
+|---|---|---|
+| **01** | **Live Policy & Schema Changes** | Apply ordered updates (`V2 -> V3 -> V4`) with zero restart, validation/rollback on invalid rules, SLA recount from original submission, and inline missing-field prompts. |
+| **02** | **Adversarial Inputs & Prompt Injection** | EN/HI/MR guardrails (`guardrails.py`), indirect RAG injection scanning, PII masking, and `security_prompt_injection_blocked` audit alerts while allowing the real complaint to proceed. |
+| **03** | **Department Dependencies & Hand-off Loops** | Linked multi-department tasks (`burst_pipe` preset), `BLOCKED` prerequisites, closure guard while tasks remain open, and `A -> B -> A` loop detection escalating to Senior Officer. |
+| **04** | **Field Verification & Anti-Spoofing** | Pillow-based forensics (SHA-256 exact reuse, `dhash` & center-crop check, clarity/blur, EXIF/timestamp, Haversine GPS distance) returning `Matched` / `Suspicious` / `Uncertain` with human review override. |
+| **05** | **Silent Citizens & Poor Connectivity** | Server-saved drafts, offline pending queue with auto-retry, `client_request_id` idempotency (one `GRV-...` per report), and silent-citizen reminders (silence never auto-closes). |
+| **06** | **Recurring Hotspots & Root Causes** | Separates `SINGLE_INCIDENT_DUPLICATES` from `RECURRING_HOTSPOT` (repeat episodes over time) citing case IDs, dates, locations, uncertainty note, and preventive action. |
+| **07** | **Reopening & Escalating Missed Deadlines** | Deterministic ladder (`Duty Officer -> Supervisor -> Senior Officer -> Human Intervention`) on dispute or missed SLA, with `Simulate +3d Clock` demo control. |
+
+---
+
+## Key Usability & Governance Features
+- **Voice Input & Read-Aloud**: Speech-to-text mic + **Listen / Stop** button with Devanagari auto-detection (English, Hindi, Marathi).
+- **2-Way Before Photo Upload**: Attach photos in chat or directly on the draft card; auto-synced to Worker and Officer views.
+- **Role-Clean Dashboards**: 6-step **Case Progress** checklist (`X / 6 completed`) + collapsible **View Form & Full AI Check Steps** drawer.
+- **Worker Work Deadlines**: Officers assign a deadline when dispatching; visible to Worker, Officer, and Admin.
+- **Admin Hold / Reject Controls**: Stop suspicious applications (`ON_HOLD`) or reject with mandatory reason (`REJECTED`), emailed to the citizen and permanently logged.
+- **Auth & Notifications**: Mobile + password JWT auth, optional **Firebase Phone OTP**, and **Gmail SMTP** milestone emails (Submitted, Assigned, Worker Accepted, Status Update, Disputed/Reopened, Closed, Held/Rejected).
+
+---
+
+## Demo Credentials *(Local password: `123456`)*
+
+| Role | Mobile Number(s) | Department |
+|---|---|---|
+| **Citizen** | `9000000001` | — |
+| **Admin (Main Supervisor)** | `9000000003` | All Departments |
+| **Officer — Public Works** | `9000000002` | `D001` |
+| **Officer — Water Supply** | `9000000007` | `D002` |
+| **Officer — Sanitation** | `9000000005` | `D003` |
+| **Officer — Electricity** | `9000000008` | `D005` |
+| **Officer — Women Support** | `9000000006` | `D017` |
+| **Field Workers** | `8100000101–103`, `8100000201–203`, `8100000301–303`, `8100000501–503`, `8100001701–703` | `D001`, `D002`, `D003`, `D005`, `D017` |
+
+---
+
+## Local Setup
 
 ### Prerequisites
 - Python 3.11+
 - Node.js 20+
-- Git
 
-### 1. Clone & Configure Environment
+### 1. Environment
 ```powershell
-git clone <your-repo-url>
-cd complain-solver
 Copy-Item .env.example .env
+# Fill in API keys, JWT_SECRET, demo passwords, and optional SMTP_USER / SMTP_PASSWORD
 ```
-Edit `.env` and fill in your API keys and local demo passwords (never commit `.env`):
+For Firebase Phone OTP, add the 6 `VITE_FIREBASE_*` keys to `frontend/.env` (gitignored).
 
-| Variable | Purpose | Default / Example |
-| --- | --- | --- |
-| `APP_ENV` | `development` enables `/debug/llm-test` | `development` |
-| `DATABASE_URL` | SQLite default or PostgreSQL URL | `sqlite:///./complain_solver.db` |
-| `JWT_SECRET` | Secret for signing JWT tokens | *(set random string)* |
-| `SEED_CITIZEN_PASSWORD` / `SEED_OFFICER_PASSWORD` / `SEED_ADMIN_PASSWORD` | Local login passwords for seeded demo accounts | *(set your own; random if blank)* |
-| `LLM_PRIMARY` / `LLM_SECONDARY` / `LLM_TERTIARY` | Provider fallback chain (`gemini`, `groq`, `openrouter`, `ollama`) | `gemini:gemini-2.5-flash`, `groq:openai/gpt-oss-20b` |
-| `GEMINI_API_KEY` / `GROQ_API_KEY` / `OPENROUTER_API_KEY` | LLM provider API keys | *(fill in `.env`)* |
-| `EMBEDDING_MODEL` | `gemini:gemini-embedding-001`, HF model name, or local folder path | `gemini:gemini-embedding-001` |
-| `LLM_CACHE` / `LLM_CACHE_DIR` | Disk cache for LLM & embedding calls in dev | `1` / `.llm_cache` |
-| `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` / `LANGFUSE_HOST` | Langfuse Cloud observability | `https://cloud.langfuse.com` |
-| `WEBHOOK_URL` | Mock receiver or n8n/Zapier webhook target | `http://localhost:8000/api/webhooks/mock-receiver` |
-
-### 2. Backend Setup
+### 2. Backend
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r backend\requirements.txt
-```
-
-### 3. Import Master Data & Build Vector Store (Idempotent)
-```powershell
 python scripts\import_data.py
 python scripts\build_vector_store.py
-```
-Optional: seed the 3 synthetic hackathon demo scenarios on a clean DB:
-```powershell
-python scripts\seed_demo.py
+python scripts\seed_demo.py   # optional demo scenarios
+.\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --reload --port 8000
 ```
 
-### 4. Run Backend & Frontend
-- **Backend** (Terminal 1):
-  ```powershell
-  .\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --reload --port 8000
-  ```
-- **Frontend** (Terminal 2):
-  ```powershell
-  cd frontend
-  npm install
-  npm run dev
-  ```
-Open `http://localhost:5173`. Synthetic demo mobiles:
-- **Citizen**: `9000000001` (`SEED_CITIZEN_PASSWORD`)
-- **Officer**: `9000000002` (`SEED_OFFICER_PASSWORD`)
-- **Admin**: `9000000003` (`SEED_ADMIN_PASSWORD`)
+### 3. Frontend
+```powershell
+cd frontend
+npm install
+npm run dev
+```
+Open **http://localhost:5173**.
 
 ---
 
-## Mock Backend API Reference
-
-| Method & Path | Role | Description |
-| --- | --- | --- |
-| `GET /health` | Public | Health check (DB, Langfuse config, LLM chain) |
-| `POST /api/auth/register` | Public | Self-service citizen account registration (returns JWT) |
-| `POST /api/auth/login` / `GET /api/auth/me` | Public / Auth | JWT login (mobile + bcrypt password, no OTP) |
-| `GET/PUT/DELETE /api/drafts/current` | Citizen+ | Save, resume, and discard partial intake drafts |
-| `POST /api/policies/apply` / `GET /api/policies/versions` | Admin | Live policy & schema updates (`V2 -> V3 -> V4`) with validation & rollback |
-| `POST /api/grievances/{code}/fields` | Citizen+ | Submit newly required schema fields after live policy changes |
-| `GET/POST /api/grievances/{code}/tasks` | Officer/Admin | Linked multi-department tasks, prerequisites & `A->B->A` hand-off loop detector |
-| `GET/POST /api/grievances/{code}/verify-repair` | Officer/Admin | Before/after field photo forensics & anti-spoofing (human review required) |
-| `GET /api/admin/hotspots` | Admin | Recurring hotspot & possible root-cause analyzer vs single-incident duplicates |
-| `POST /api/admin/run-silence-scan` | Admin | Silent-citizen reminders (never auto-closes; flags urgent cases) |
-| `POST /api/intake/turn` | Public | Single conversational Intake turn (never writes to DB) |
-| `POST /api/grievances` | Citizen+ | Requires `confirmed=true`; saves grievance first, runs LangGraph pipeline |
-| `GET /api/grievances` | Auth | Citizen sees own grievances only; Officer/Admin sees full filterable queue |
-| `GET /api/grievances/{code}` | Auth | Full grievance detail, status history, `AI_SYSTEM` + human audit logs, escalations, disputes |
-| `GET /api/grievances/{code}/events` | Public | SSE stream emitting real `agent_started` / `agent_finished` events |
-| `POST /api/grievances/{code}/confirm` | Citizen | Confirms resolution (`RESOLUTION_SUBMITTED` -> `RESOLVED` -> `CLOSED`) |
-| `POST /api/grievances/{code}/dispute` | Citizen | Disputes resolution (`DISPUTED` -> automatically `REOPENED` + webhook) |
-| `PATCH /api/grievances/{code}/status` | Officer/Admin | Validated state-machine transition (logs human user ID) |
-| `POST /api/grievances/{code}/retry-ai` | Officer/Admin | Retries AI pipeline on grievances with `ai_status` `PENDING`/`FAILED` |
-| `GET /api/dashboard/stats` | Officer/Admin | Real DB metrics + department bottleneck insights |
-| `GET /api/incidents` | Officer/Admin | Duplicate incident groups with every linked grievance's own ID and status |
-| `POST /api/admin/run-sla-scan` | Officer/Admin | Triggers pre-breach SLA escalation scan on demand |
-| `POST /api/webhooks/mock-receiver` | Internal | Built-in mock webhook receiver (n8n/Zapier-compatible) |
-
----
-
-## Running Tests & Evaluation Suite
-
+## Verification & Tests
 ```powershell
-# Unit & integration tests (23 tests: sensitive policy gate, fallback, SSE, role gating, failure drills)
+# Backend unit & integration tests
 .\.venv\Scripts\pytest.exe -v
 
-# 25-case multilingual evaluation suite (Marathi, Hindi, English, colloquial, sensitive, missing location, duplicates, legal-blame)
+# 25-case multilingual evaluation suite
 .\.venv\Scripts\python.exe scripts\run_eval.py
 
-# Frontend TypeScript & production build check
+# Frontend TypeScript & Vite production build
 npm --prefix frontend run build
 ```
 
-### Offline Embedding Cache Note
-If using a local HuggingFace model (`EMBEDDING_MODEL=sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2`), weights are cached at `%USERPROFILE%\.cache\huggingface\hub\` (Windows) or `~/.cache/huggingface/hub/` (Linux/macOS), configurable via `HF_HOME`, and work offline with `HF_HUB_OFFLINE=1`. When using `gemini:gemini-embedding-001`, vectors are cached on disk under `.llm_cache/embeddings/`.
-
 ---
 
-## HackFusion 4.0 Extensions (All 7 Implemented)
-1. **Extension 01 — Live Policy & Schema Changes (V1→V4)**: Versioned, ordered rule & form patches (`data/policies/`) with validation, rollback, SLA recount from original `created_at`, idempotent migrations, and inline citizen missing-field prompts.
-2. **Extension 02 — Adversarial Inputs & Prompt Injection**: EN/HI/MR guardrails (`guardrails.py`), indirect RAG injection scanning, Aadhaar/PAN/phone/email masking, untrusted-input wrapping, and `security_prompt_injection_blocked` audit alerts.
-3. **Extension 03 — Department Dependencies & Hand-off Loops**: Linked multi-department tasks (`burst_pipe` preset with `BLOCKED` prerequisites), closure guard (`409` while required tasks remain open), and unchanged `A → B → A` loop detection escalating to `SENIOR_OFFICER`.
-4. **Extension 04 — Field Verification & Anti-Spoofing**: Pillow-based before/after photo forensics (SHA-256 exact & cross-case reuse, 64-bit `dhash` & center-crop check, clarity/blur variance, EXIF/supplied timestamps, Haversine GPS distance) returning `Matched` / `Suspicious` / `Uncertain` with mandatory human review.
-5. **Extension 05 — Silent Citizens & Poor Connectivity**: Server-saved drafts, `localStorage` offline pending queue with auto-retry on reconnect, `client_request_id` idempotency, and silent-citizen reminders that never auto-close.
-6. **Extension 06 — Recurring Hotspots & Root Causes**: Separates `SINGLE_INCIDENT_DUPLICATES` from `RECURRING_HOTSPOT` (≥21d apart or returning after prior repair), citing exact case IDs/dates/locations with explicit uncertainty notes.
-7. **Extension 07 — Reopening & 3-Level Escalation Ladder**: Deterministic ladder (`L0 DUTY_OFFICER → L1 SUPERVISOR → L2 SENIOR_OFFICER → L3 HUMAN_INTERVENTION`) with trigger-once deduplication and simulated clock scan (`Simulate +3d Clock`).
+## Key API Endpoints
+
+| Method & Path | Role | Purpose |
+|---|---|---|
+| `GET /health` | Public | Health check (DB, Langfuse, LLM chain) |
+| `POST /api/auth/register` / `login` / `firebase-login` | Public | Citizen/Officer/Worker/Admin auth |
+| `POST /api/intake/turn` | Public | Conversational EN/HI/MR intake turn |
+| `POST /api/grievances` | Citizen+ | Submit confirmed grievance (`client_request_id` idempotent) |
+| `POST /api/grievances/{code}/confirm` / `dispute` | Citizen | Close or dispute & reopen same ID |
+| `POST /api/grievances/{code}/dispatch` | Officer/Admin | Auto-offer to available worker with timer & `work_deadline` |
+| `GET /api/worker/me` | Worker | Worker's timed offers, active jobs, deadlines & AI verdicts |
+| `POST /api/dispatches/{id}/accept` / `timeout` / `complete` | Worker/Officer | Accept, pass to next worker, or complete job |
+| `POST /api/grievances/{code}/verify-repair` | Worker/Officer/Admin | Before/after photo anti-spoofing check |
+| `POST /api/grievances/{code}/manual-approve` | Officer/Admin | Manually verify flagged proof & move to `RESOLUTION_SUBMITTED` |
+| `POST /api/grievances/{code}/send-back-to-worker` | Officer/Admin | Reject proof & return job to worker queue |
+| `POST /api/grievances/{code}/admin-decision` | Admin | Hold (`ON_HOLD`) or reject (`REJECTED`) with mandatory reason |
+| `POST /api/policies/apply` | Admin | Live policy/schema update (`V2 -> V3 -> V4`) |
+| `GET/POST /api/grievances/{code}/tasks` | Officer/Admin | Linked tasks, dependencies & loop detection |
+| `GET /api/admin/hotspots` | Admin | Recurring hotspots vs single-incident clusters |
+| `POST /api/admin/run-silence-scan` | Admin | Silent-citizen reminders (never auto-closes) |
+| `POST /api/admin/run-sla-scan` | Admin | SLA scan with optional simulated clock advance |
 
 ---
 
 ## Honest Limitations
-- **LLM confidence is uncalibrated**: The confidence score returned by the Intake LLM is a self-reported estimate, not a statistically calibrated probability. Sensitive/identity-hiding categories bypass confidence entirely and always route to mandatory human review.
-- **Browser-dependent voice input**: Voice dictation uses the browser's native Web Speech API (`SpeechRecognition` / `webkitSpeechRecognition`), which works best in Chrome/Edge and depends on OS/browser speech services.
-- **Embeddings retrieve by semantic similarity, not factual correctness**: Vector search surfaces historically similar complaints as supporting evidence only; retrieved precedents are never treated as ground-truth decisions.
-- **Synthetic directory & mock integrations**: All emails, phones, and webhook IDs in `data/raw/department_directory.csv` are non-operational synthetic placeholders (`is_real_contact=False`) and are never contacted.
+- **Email on Render Free Tier**: Gmail SMTP works locally; Render's free tier blocks outbound SMTP ports (`25/465/587`), so production email delivery requires an HTTPS email API (e.g. Resend).
+- **Firebase Spark Plan**: Free tier blocks live carrier SMS OTP; configured test phone numbers work for demos.
+- **LLM confidence is uncalibrated**: Sensitive and identity-hiding categories bypass confidence entirely and always require human review.
+- **Voice input**: Uses the browser's Web Speech API (works best in Chrome/Edge).

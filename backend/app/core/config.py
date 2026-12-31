@@ -60,6 +60,12 @@ class Settings(BaseSettings):
     smtp_password: str = ""
     smtp_from_name: str = "Complain Solver"
 
+    # Meta WhatsApp Cloud API (optional — falls back to SENT_MOCK when blank)
+    whatsapp_token: str = ""
+    whatsapp_phone_number_id: str = ""
+    whatsapp_graph_version: str = "v21.0"
+    whatsapp_default_country_code: str = "91"
+
     # CORS (comma-separated origins, e.g. https://your-app.vercel.app)
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
