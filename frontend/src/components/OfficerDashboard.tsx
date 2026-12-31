@@ -51,6 +51,8 @@ const TRANSITION_OPTIONS: Record<string, string[]> = {
   RESOLUTION_SUBMITTED: ["ESCALATED"],
   ESCALATED: ["ASSIGNED", "IN_PROGRESS", "RESOLUTION_SUBMITTED", "RESOLVED"],
   REOPENED: ["ASSIGNED", "IN_PROGRESS", "ESCALATED", "RESOLUTION_SUBMITTED"],
+  ON_HOLD: ["ASSIGNED", "IN_PROGRESS", "ESCALATED", "REOPENED"],
+  REJECTED: ["REOPENED"],
   RESOLVED: ["CLOSED"],
 };
 
@@ -197,6 +199,8 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
   const [dispatchState, setDispatchState] = useState<Awaited<ReturnType<typeof api.getGrievanceDispatch>> | null>(null);
   const [dispatchBusy, setDispatchBusy] = useState(false);
   const [workDeadline, setWorkDeadline] = useState("");
+  const [adminReason, setAdminReason] = useState("");
+  const [adminDecisionBusy, setAdminDecisionBusy] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   async function loadCore() {
@@ -294,6 +298,7 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
       setShowGpsFields(false);
       setShowFullForm(false);
       setWorkDeadline("");
+      setAdminReason("");
       setAssignDeptId(d.grievance.department_id || "");
       const options = TRANSITION_OPTIONS[d.grievance.status] || [];
       setNextStatus(options[0] || "IN_PROGRESS");
@@ -2183,37 +2188,119 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                   </div>
                 </div>
 
-                {/* Field Worker Status (Full controls for Department Officer; Read-only summary for Admin) */}
+                {/* Field Worker Status (Full controls for Department Officer; Read-only summary + Admin Hold/Reject for Admin) */}
                 {isAdmin ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200/80 bg-slate-50/70 px-4 py-3 text-xs">
-                    <span className="flex items-center gap-2 font-semibold text-slate-800">
-                      <UserCheck className="h-4 w-4 text-emerald-700" />
-                      Field Worker
-                    </span>
-                    {dispatchState?.current ? (
-                      <span className="flex flex-wrap items-center gap-1.5 text-slate-700">
-                        <span className="font-semibold">{dispatchState.current.worker_name}</span> ·{" "}
-                        <Badge
-                          variant={
-                            dispatchState.current.status === "ACCEPTED" || dispatchState.current.status === "COMPLETED"
-                              ? "success"
-                              : "warning"
-                          }
-                        >
-                          {dispatchState.current.status}
-                        </Badge>
-                        {dispatchState.current.work_deadline && (
-                          <span className="text-[11px] text-slate-500">
-                            · Due: {formatShortTime(dispatchState.current.work_deadline)}
-                          </span>
-                        )}
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200/80 bg-slate-50/70 px-4 py-3 text-xs">
+                      <span className="flex items-center gap-2 font-semibold text-slate-800">
+                        <UserCheck className="h-4 w-4 text-emerald-700" />
+                        Field Worker
                       </span>
-                    ) : dispatchState?.linked_incident_worker ? (
-                      <span className="text-indigo-800">
-                        Linked to <strong>{dispatchState.linked_incident_worker.worker_name}</strong> (same incident)
-                      </span>
-                    ) : (
-                      <span className="text-slate-500">Managed by Department Officer</span>
+                      {dispatchState?.current ? (
+                        <span className="flex flex-wrap items-center gap-1.5 text-slate-700">
+                          <span className="font-semibold">{dispatchState.current.worker_name}</span> ·{" "}
+                          <Badge
+                            variant={
+                              dispatchState.current.status === "ACCEPTED" || dispatchState.current.status === "COMPLETED"
+                                ? "success"
+                                : "warning"
+                            }
+                          >
+                            {dispatchState.current.status}
+                          </Badge>
+                          {dispatchState.current.work_deadline && (
+                            <span className="text-[11px] text-slate-500">
+                              · Due: {formatShortTime(dispatchState.current.work_deadline)}
+                            </span>
+                          )}
+                        </span>
+                      ) : dispatchState?.linked_incident_worker ? (
+                        <span className="text-indigo-800">
+                          Linked to <strong>{dispatchState.linked_incident_worker.worker_name}</strong> (same incident)
+                        </span>
+                      ) : (
+                        <span className="text-slate-500">Managed by Department Officer</span>
+                      )}
+                    </div>
+
+                    {!["RESOLVED", "CLOSED", "REJECTED"].includes(detail.grievance.status) && (
+                      <div className="space-y-2.5 rounded-2xl border border-red-200/80 bg-red-50/50 p-4 text-xs">
+                        <div className="flex items-center gap-2 font-bold text-red-950">
+                          <ShieldAlert className="h-4 w-4 text-red-700" />
+                          Admin Control — Stop or Reject Suspicious Application
+                        </div>
+                        <p className="text-[11px] text-red-900/80">
+                          Use <strong>Hold</strong> to freeze the case while investigating, or{" "}
+                          <strong>Reject Application</strong> if the complaint itself is invalid/fraudulent.
+                          The reason is logged and emailed to the citizen.
+                        </p>
+                        <input
+                          type="text"
+                          value={adminReason}
+                          onChange={(e) => setAdminReason(e.target.value)}
+                          placeholder="Reason for holding or rejecting (required)..."
+                          className="w-full rounded-lg border border-red-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-red-600 focus:outline-none"
+                        />
+                        <div className="flex flex-wrap justify-end gap-2">
+                          {detail.grievance.status !== "ON_HOLD" && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={adminDecisionBusy || !adminReason.trim()}
+                              onClick={async () => {
+                                setAdminDecisionBusy(true);
+                                try {
+                                  const r = await api.adminDecision(
+                                    detail.grievance.grievance_code,
+                                    "HOLD",
+                                    adminReason.trim()
+                                  );
+                                  setAdminReason("");
+                                  await Promise.all([loadDetail(detail.grievance.grievance_code), loadCore()]);
+                                  setToast({ kind: "success", text: r.message });
+                                } catch (err) {
+                                  setToast({
+                                    kind: "error",
+                                    text: err instanceof Error ? err.message : "Could not place case on hold.",
+                                  });
+                                } finally {
+                                  setAdminDecisionBusy(false);
+                                }
+                              }}
+                              className="h-8 rounded-lg border-amber-300 bg-white px-3 text-xs font-semibold text-amber-900 hover:bg-amber-50"
+                            >
+                              Hold Case
+                            </Button>
+                          )}
+                          <Button
+                            size="sm"
+                            disabled={adminDecisionBusy || !adminReason.trim()}
+                            onClick={async () => {
+                              setAdminDecisionBusy(true);
+                              try {
+                                const r = await api.adminDecision(
+                                  detail.grievance.grievance_code,
+                                  "REJECT",
+                                  adminReason.trim()
+                                );
+                                setAdminReason("");
+                                await Promise.all([loadDetail(detail.grievance.grievance_code), loadCore()]);
+                                setToast({ kind: "success", text: r.message });
+                              } catch (err) {
+                                setToast({
+                                  kind: "error",
+                                  text: err instanceof Error ? err.message : "Could not reject application.",
+                                });
+                              } finally {
+                                setAdminDecisionBusy(false);
+                              }
+                            }}
+                            className="h-8 rounded-lg bg-red-700 px-3 text-xs font-semibold text-white hover:bg-red-800"
+                          >
+                            Reject Application
+                          </Button>
+                        </div>
+                      </div>
                     )}
                   </div>
                 ) : (
@@ -2572,9 +2659,9 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                         </p>
                       )}
 
-                      {!isAdmin && verifications.length > 0 && (
+                      {verifications.length > 0 && !["RESOLVED", "CLOSED", "REJECTED"].includes(detail.grievance.status) && (
                         <div className="flex flex-wrap justify-end gap-2 pt-1">
-                          {!["RESOLVED", "CLOSED"].includes(detail.grievance.status) && (
+                          {!isAdmin && (
                             <Button
                               size="sm"
                               onClick={async () => {
@@ -2608,7 +2695,9 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                               try {
                                 const r = await api.sendBackToWorker(
                                   detail.grievance.grievance_code,
-                                  "Officer review requested re-work / clearer proof photos."
+                                  isAdmin
+                                    ? "Admin rejected suspicious proof — please re-visit and upload genuine proof."
+                                    : "Officer review requested re-work / clearer proof photos."
                                 );
                                 await Promise.all([loadDetail(detail.grievance.grievance_code), loadCore()]);
                                 setToast({
@@ -2621,7 +2710,7 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                             }}
                             className="h-8 rounded-lg border-red-200 bg-red-50 text-xs font-semibold text-red-800 hover:bg-red-100"
                           >
-                            Send Back to Worker
+                            {isAdmin ? "Reject Proof & Send Back to Worker" : "Send Back to Worker"}
                           </Button>
                         </div>
                       )}

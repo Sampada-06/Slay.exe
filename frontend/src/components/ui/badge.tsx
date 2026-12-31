@@ -48,7 +48,10 @@ export function statusBadgeVariant(status: string): BadgeVariant {
     case "CLOSED":
       return "success";
     case "ESCALATED":
+    case "REJECTED":
       return "destructive";
+    case "ON_HOLD":
+      return "warning";
     case "REOPENED":
     case "DISPUTED":
       return "purple";

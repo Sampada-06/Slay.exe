@@ -497,3 +497,79 @@ def send_back_to_worker(
     db.commit()
     offer = auto_offer_worker(db, g, timeout_seconds=DEFAULT_OFFER_TIMEOUT_SECONDS)
     return {"status": "SENT_BACK", "reason": reason, "dispatch": offer}
+
+
+class AdminDecisionRequest(BaseModel):
+    action: str  # "HOLD" | "REJECT"
+    reason: str
+
+
+@router.post("/grievances/{grievance_code}/admin-decision")
+def admin_decision(
+    grievance_code: str,
+    body: AdminDecisionRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Admin-only: stop/hold or reject a suspicious application with a mandatory reason."""
+    if current_user.role != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin role required")
+    action = (body.action or "").strip().upper()
+    if action not in {"HOLD", "REJECT"}:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Action must be HOLD or REJECT")
+    reason = (body.reason or "").strip()
+    if not reason:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="A written reason is required")
+
+    g = db.execute(select(Grievance).where(Grievance.grievance_code == grievance_code)).scalar_one_or_none()
+    if g is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Grievance not found")
+    if g.status in {"RESOLVED", "CLOSED"}:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot hold or reject a closed case")
+
+    from backend.app.models.models import AuditLog, StatusHistory
+
+    target_status = "ON_HOLD" if action == "HOLD" else "REJECTED"
+    old_status = g.status
+    g.status = target_status
+    if target_status == "REJECTED":
+        g.resolution_text = f"Rejected by Admin ({current_user.name}): {reason}"
+    db.add(
+        StatusHistory(
+            grievance_id=g.id,
+            from_status=old_status,
+            to_status=target_status,
+            actor=f"user:{current_user.id}",
+            reason=reason,
+        )
+    )
+    db.add(
+        AuditLog(
+            grievance_id=g.id,
+            actor=f"user:{current_user.id}",
+            action=f"admin_decision:{target_status}",
+            model=None,
+            confidence=None,
+            timestamp=datetime.now(timezone.utc),
+            reasoning=reason,
+        )
+    )
+    db.commit()
+    db.refresh(g)
+
+    if g.citizen_email:
+        label = (
+            "Application placed on hold by Supervisor for review"
+            if target_status == "ON_HOLD"
+            else "Application rejected by Supervisor"
+        )
+        send_status_update_email(db, g, event_label=label, note=reason)
+
+    return {
+        "status": g.status,
+        "message": (
+            "Application stopped and placed ON HOLD."
+            if target_status == "ON_HOLD"
+            else "Application REJECTED and citizen notified."
+        ),
+    }

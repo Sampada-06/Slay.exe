@@ -775,6 +775,15 @@ export const api = {
       }
     );
   },
+  adminDecision(code: string, action: "HOLD" | "REJECT", reason: string) {
+    return request<{ status: string; message: string }>(
+      `/api/grievances/${encodeURIComponent(code)}/admin-decision`,
+      {
+        method: "POST",
+        body: JSON.stringify({ action, reason }),
+      }
+    );
+  },
   getMyWorkerPortal() {
     return request<{
       worker: {
