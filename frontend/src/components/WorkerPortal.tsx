@@ -528,7 +528,9 @@ export function WorkerPortal() {
                             alt="Citizen before photo"
                             className="mx-auto max-h-32 rounded-lg object-cover ring-1 ring-emerald-300"
                           />
-                          <p className="text-[10px] font-medium text-emerald-700">From citizen</p>
+                          <p className="text-[10px] font-medium text-emerald-700">
+                            ✓ Provided by citizen — no re-upload needed (compared with your After photo)
+                          </p>
                         </div>
                       ) : ownBefore ? (
                         <div className="space-y-1">
