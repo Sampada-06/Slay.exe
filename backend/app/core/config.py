@@ -66,6 +66,11 @@ class Settings(BaseSettings):
     whatsapp_graph_version: str = "v21.0"
     whatsapp_default_country_code: str = "91"
 
+    # Twilio WhatsApp Sandbox (optional — alternative to Meta Cloud API, works over HTTPS)
+    twilio_account_sid: str = ""
+    twilio_auth_token: str = ""
+    twilio_whatsapp_from: str = "whatsapp:+14155238886"
+
     # CORS (comma-separated origins, e.g. https://your-app.vercel.app)
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 

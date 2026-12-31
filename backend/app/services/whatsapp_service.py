@@ -19,6 +19,39 @@ def is_whatsapp_configured() -> bool:
     return bool(s.whatsapp_token.strip() and s.whatsapp_phone_number_id.strip())
 
 
+def is_twilio_configured() -> bool:
+    s = get_settings()
+    return bool(s.twilio_account_sid.strip() and s.twilio_auth_token.strip() and s.twilio_whatsapp_from.strip())
+
+
+def send_twilio_whatsapp(to_phone: str, body_text: str) -> tuple[bool, str]:
+    """Send a WhatsApp message via Twilio Sandbox REST API over HTTPS."""
+    settings = get_settings()
+    recipient = normalize_whatsapp_number(to_phone)
+    if not recipient:
+        return False, "SKIPPED_NO_PHONE"
+    sid = settings.twilio_account_sid.strip()
+    token = settings.twilio_auth_token.strip()
+    from_num = settings.twilio_whatsapp_from.strip()
+    if not from_num.startswith("whatsapp:"):
+        from_num = f"whatsapp:{from_num}"
+    url = f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json"
+    data = {
+        "From": from_num,
+        "To": f"whatsapp:+{recipient}",
+        "Body": body_text[:1500],
+    }
+    try:
+        resp = httpx.post(url, data=data, auth=(sid, token), timeout=12.0)
+        if 200 <= resp.status_code < 300:
+            return True, "SENT_WHATSAPP"
+        logger.warning("Twilio WhatsApp API error %s for %s: %s", resp.status_code, recipient, resp.text[:300])
+        return False, "FAILED_WHATSAPP"
+    except Exception as exc:
+        logger.warning("Twilio WhatsApp delivery failed for %s: %s", recipient, exc)
+        return False, "FAILED_WHATSAPP"
+
+
 def normalize_whatsapp_number(raw_phone: str | None) -> str:
     """Return digits-only E.164 number without '+' (prefixes default country code for 10-digit numbers)."""
     digits = re.sub(r"\D+", "", raw_phone or "")
@@ -31,11 +64,13 @@ def normalize_whatsapp_number(raw_phone: str | None) -> str:
 
 
 def send_whatsapp_text(to_phone: str, body_text: str) -> tuple[bool, str]:
-    """Send a plain text WhatsApp message via Meta Cloud API over HTTPS."""
+    """Send a plain text WhatsApp message via Twilio Sandbox or Meta Cloud API over HTTPS."""
     settings = get_settings()
     recipient = normalize_whatsapp_number(to_phone)
     if not recipient:
         return False, "SKIPPED_NO_PHONE"
+    if is_twilio_configured():
+        return send_twilio_whatsapp(recipient, body_text)
     if not is_whatsapp_configured():
         return False, "SENT_MOCK"
 
