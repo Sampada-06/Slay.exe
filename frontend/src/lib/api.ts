@@ -740,6 +740,15 @@ export const api = {
       }
     );
   },
+  manualAssignWorker(code: string, worker_id: number, work_deadline?: string | null) {
+    return request<{ status: string; worker_name: string; work_deadline: string; message: string }>(
+      `/api/grievances/${encodeURIComponent(code)}/manual-assign-worker`,
+      {
+        method: "POST",
+        body: JSON.stringify({ worker_id, work_deadline: work_deadline || null }),
+      }
+    );
+  },
   manualApproveProof(code: string, note?: string) {
     return request<{ status: string; message: string }>(
       `/api/grievances/${encodeURIComponent(code)}/manual-approve`,

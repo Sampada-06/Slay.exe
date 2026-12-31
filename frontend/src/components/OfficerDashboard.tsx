@@ -2460,6 +2460,73 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                       ))}
                     </div>
                   )}
+
+                  {/* Manual Fallback: Click any worker name to assign directly (especially if all auto-offers timed out!) */}
+                  {workers.length > 0 &&
+                    (!dispatchState?.current || dispatchState.current.status === "OFFERED") &&
+                    !["RESOLVED", "CLOSED", "REJECTED"].includes(detail.grievance.status) && (
+                      <div
+                        className={`space-y-2 rounded-xl p-3 ring-1 ${
+                          !dispatchState?.current && (dispatchState?.history.length || 0) > 0
+                            ? "bg-amber-50/90 ring-amber-300"
+                            : "bg-slate-50/80 ring-slate-200/80"
+                        }`}
+                      >
+                        <p className="text-[11px] font-semibold text-slate-800">
+                          {!dispatchState?.current && (dispatchState?.history.length || 0) > 0
+                            ? "No worker accepted automatically — click a worker name to assign manually:"
+                            : "Or click a worker name to assign directly:"}
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {workers
+                            .filter((w) => !detail.grievance.department_id || w.department_id === detail.grievance.department_id)
+                            .map((w) => (
+                              <button
+                                key={w.id}
+                                type="button"
+                                disabled={dispatchBusy}
+                                onClick={async () => {
+                                  setDispatchBusy(true);
+                                  try {
+                                    const deadlineIso = workDeadline ? new Date(workDeadline).toISOString() : null;
+                                    const r = await api.manualAssignWorker(
+                                      detail.grievance.grievance_code,
+                                      w.id,
+                                      deadlineIso
+                                    );
+                                    const fresh = await api.getGrievanceDispatch(detail.grievance.grievance_code);
+                                    setDispatchState(fresh);
+                                    setNowMs(Date.now());
+                                    setToast({ kind: "success", text: r.message });
+                                    await Promise.all([loadCore(), loadDetail(detail.grievance.grievance_code)]);
+                                  } catch (err) {
+                                    setToast({
+                                      kind: "error",
+                                      text: err instanceof Error ? err.message : "Could not assign worker.",
+                                    });
+                                  } finally {
+                                    setDispatchBusy(false);
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-2.5 py-1.5 text-[11px] font-semibold text-indigo-900 shadow-sm ring-1 ring-slate-200 transition-colors hover:bg-indigo-50 hover:ring-indigo-300 disabled:opacity-50"
+                              >
+                                <span>{w.name}</span>
+                                <span
+                                  className={`rounded-full px-1.5 py-0.5 text-[9px] font-bold ${
+                                    w.status === "AVAILABLE"
+                                      ? "bg-emerald-100 text-emerald-800"
+                                      : w.status === "BUSY"
+                                      ? "bg-amber-100 text-amber-800"
+                                      : "bg-slate-200 text-slate-600"
+                                  }`}
+                                >
+                                  {w.status}
+                                </span>
+                              </button>
+                            ))}
+                        </div>
+                      </div>
+                    )}
                 </div>
                 )}
 

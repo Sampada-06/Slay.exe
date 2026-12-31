@@ -497,6 +497,121 @@ def send_back_to_worker(
     return {"status": "SENT_BACK", "reason": reason, "dispatch": offer}
 
 
+class ManualAssignWorkerRequest(BaseModel):
+    worker_id: int
+    work_deadline: str | None = None
+
+
+@router.post("/grievances/{grievance_code}/manual-assign-worker")
+def manual_assign_worker(
+    grievance_code: str,
+    body: ManualAssignWorkerRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Officer/Admin: manually assign a specific worker directly when auto-dispatch fails or times out."""
+    if current_user.role not in {"officer", "admin"}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Officer or Admin role required")
+    g = db.execute(select(Grievance).where(Grievance.grievance_code == grievance_code)).scalar_one_or_none()
+    if g is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Grievance not found")
+    if current_user.role == "officer" and g.department_id != current_user.department_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+
+    worker = db.get(FieldWorker, body.worker_id)
+    if worker is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Worker not found")
+    if g.department_id and worker.department_id != g.department_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Worker belongs to a different department")
+
+    from backend.app.models.models import AuditLog
+    from backend.app.agents.action import transition_grievance_status
+
+    now = datetime.now(timezone.utc)
+    # Close any lingering OFFERED dispatches for this grievance
+    lingering = (
+        db.execute(
+            select(WorkerDispatch).where(
+                WorkerDispatch.grievance_id == g.id,
+                WorkerDispatch.status == "OFFERED",
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for row in lingering:
+        row.status = "TIMED_OUT"
+        row.responded_at = now
+
+    prev_attempts = (
+        db.execute(select(WorkerDispatch).where(WorkerDispatch.grievance_id == g.id)).scalars().all()
+    )
+    next_attempt = len(prev_attempts) + 1
+
+    parsed_deadline: datetime | None = None
+    if body.work_deadline:
+        try:
+            parsed_deadline = datetime.fromisoformat(body.work_deadline.replace("Z", "+00:00"))
+            if parsed_deadline.tzinfo is None:
+                parsed_deadline = parsed_deadline.replace(tzinfo=timezone.utc)
+        except Exception:
+            parsed_deadline = None
+    if parsed_deadline is None:
+        parsed_deadline = g.sla_deadline or (now + timedelta(hours=24))
+
+    disp = WorkerDispatch(
+        grievance_id=g.id,
+        worker_id=worker.id,
+        department_id=worker.department_id,
+        status="ACCEPTED",
+        attempt_number=next_attempt,
+        offer_expires_at=now,
+        work_deadline=parsed_deadline,
+        responded_at=now,
+    )
+    db.add(disp)
+    worker.status = "BUSY"
+
+    if g.status in {"SUBMITTED", "VALIDATION_PENDING", "ASSIGNED", "ESCALATED", "REOPENED"}:
+        try:
+            transition_grievance_status(
+                db,
+                g,
+                "IN_PROGRESS",
+                actor=f"user:{current_user.id}",
+                reason=f"Manually assigned to field worker {worker.name} by {current_user.name}.",
+            )
+        except Exception:
+            pass
+
+    db.add(
+        AuditLog(
+            grievance_id=g.id,
+            actor=f"user:{current_user.id}",
+            action="officer_manual_worker_assign",
+            model=None,
+            confidence=None,
+            timestamp=now,
+            reasoning=f"Manually assigned directly to {worker.name} ({worker.mobile}) with deadline {parsed_deadline.isoformat()}.",
+        )
+    )
+    db.commit()
+    db.refresh(g)
+
+    send_status_update_email(
+        db,
+        g,
+        event_label="Field worker manually assigned by department",
+        note=f"{worker.name} has been assigned to your complaint.",
+    )
+    return {
+        "status": "ACCEPTED",
+        "worker_name": worker.name,
+        "work_deadline": parsed_deadline.isoformat(),
+        "message": f"Manually assigned directly to {worker.name}!",
+    }
+
+
 class AdminDecisionRequest(BaseModel):
     action: str  # "HOLD" | "REJECT"
     reason: str
