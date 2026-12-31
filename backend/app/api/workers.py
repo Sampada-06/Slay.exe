@@ -561,8 +561,8 @@ def manual_assign_worker(
 
     disp = WorkerDispatch(
         grievance_id=g.id,
+        incident_id=g.incident_id,
         worker_id=worker.id,
-        department_id=worker.department_id,
         status="ACCEPTED",
         attempt_number=next_attempt,
         offer_expires_at=now,
