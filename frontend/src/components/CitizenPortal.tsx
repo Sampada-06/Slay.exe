@@ -734,6 +734,13 @@ export function CitizenPortal({ lang, userEmail }: CitizenPortalProps) {
 
   async function handleConfirmSubmit() {
     if (!draft || submitting) return;
+    if (!draft.broad_location_taluka?.trim()) {
+      setToast({
+        kind: "error",
+        text: "Please enter your Taluka / District before submitting your complaint.",
+      });
+      return;
+    }
     setSubmitting(true);
     setChatError(null);
     const userComplaint = messages
@@ -1209,16 +1216,28 @@ export function CitizenPortal({ lang, userEmail }: CitizenPortalProps) {
 
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                   <div className="space-y-1">
-                    <label className="text-[11px] font-semibold text-slate-600">Taluka</label>
+                    <label className="text-[11px] font-semibold text-slate-600">
+                      Taluka / District <span className="text-red-600">*</span>
+                    </label>
                     <input
                       type="text"
+                      required
                       value={draft.broad_location_taluka || ""}
                       onChange={(e) =>
                         setDraft({ ...draft, broad_location_taluka: e.target.value || null })
                       }
-                      placeholder="e.g. Bhokar, Nanded"
-                      className="w-full rounded-lg border border-slate-200 bg-slate-50/60 px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-600 focus:bg-white focus:outline-none"
+                      placeholder="e.g. Nanded, Bhokar, Degloor"
+                      className={`w-full rounded-lg border px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-600 focus:bg-white focus:outline-none ${
+                        draft.broad_location_taluka?.trim()
+                          ? "border-slate-200 bg-slate-50/60"
+                          : "border-amber-400 bg-amber-50/60"
+                      }`}
                     />
+                    {!draft.broad_location_taluka?.trim() && (
+                      <p className="text-[10px] font-medium text-amber-800">
+                        Required before submitting so your complaint routes to the right department.
+                      </p>
+                    )}
                   </div>
                   <div className="space-y-1">
                     <label className="text-[11px] font-semibold text-slate-600">Locality</label>
@@ -1326,8 +1345,8 @@ export function CitizenPortal({ lang, userEmail }: CitizenPortalProps) {
 
                 <Button
                   onClick={handleConfirmSubmit}
-                  disabled={submitting}
-                  className="h-10 w-full rounded-xl bg-indigo-800 font-semibold text-white hover:bg-indigo-900"
+                  disabled={submitting || !draft.broad_location_taluka?.trim()}
+                  className="h-10 w-full rounded-xl bg-indigo-800 font-semibold text-white hover:bg-indigo-900 disabled:opacity-50"
                 >
                   {submitting ? (
                     <>
