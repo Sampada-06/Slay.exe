@@ -108,7 +108,7 @@ def send_grievance_whatsapp(
     note: str = "",
 ) -> str:
     """Send citizen a WhatsApp milestone notification and record it in notifications table."""
-    user = db.get(User, grievance.citizen_user_id) if grievance.citizen_user_id else None
+    user = db.get(User, grievance.citizen_id) if grievance.citizen_id else None
     phone = (user.mobile if user else "").strip()
     if not phone:
         return "SKIPPED_NO_PHONE"

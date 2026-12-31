@@ -451,8 +451,7 @@ def create_grievance(
     db.refresh(grievance)
     _bg_auto_dispatch(grievance.id)
     db.refresh(grievance)
-    if grievance.citizen_email:
-        background_tasks.add_task(_bg_send_confirm, grievance.id)
+    background_tasks.add_task(_bg_send_confirm, grievance.id)
     return {
         "grievance": _serialize_grievance(grievance, db),
         "pipeline": pipeline_result,
