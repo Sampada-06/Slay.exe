@@ -51,6 +51,9 @@ def _ensure_additive_columns(target_engine) -> None:
             ("idempotency_key", "VARCHAR(120)"),
             ("policy_version_applied", "VARCHAR(20)"),
         ],
+        "worker_dispatches": [
+            ("work_deadline", "TIMESTAMP" if is_pg else "DATETIME"),
+        ],
     }
     inspector = inspect(target_engine)
     existing_tables = set(inspector.get_table_names())

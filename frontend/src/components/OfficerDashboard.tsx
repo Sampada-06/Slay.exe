@@ -196,6 +196,7 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
   const [workers, setWorkers] = useState<Awaited<ReturnType<typeof api.listWorkers>>>([]);
   const [dispatchState, setDispatchState] = useState<Awaited<ReturnType<typeof api.getGrievanceDispatch>> | null>(null);
   const [dispatchBusy, setDispatchBusy] = useState(false);
+  const [workDeadline, setWorkDeadline] = useState("");
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   async function loadCore() {
@@ -292,6 +293,7 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
       setShowPhotoPanel(vers.length > 0 || Boolean(bp?.before_photo));
       setShowGpsFields(false);
       setShowFullForm(false);
+      setWorkDeadline("");
       setAssignDeptId(d.grievance.department_id || "");
       const options = TRANSITION_OPTIONS[d.grievance.status] || [];
       setNextStatus(options[0] || "IN_PROGRESS");
@@ -2189,7 +2191,7 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                       Field Worker
                     </span>
                     {dispatchState?.current ? (
-                      <span className="text-slate-700">
+                      <span className="flex flex-wrap items-center gap-1.5 text-slate-700">
                         <span className="font-semibold">{dispatchState.current.worker_name}</span> ·{" "}
                         <Badge
                           variant={
@@ -2200,6 +2202,11 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                         >
                           {dispatchState.current.status}
                         </Badge>
+                        {dispatchState.current.work_deadline && (
+                          <span className="text-[11px] text-slate-500">
+                            · Due: {formatShortTime(dispatchState.current.work_deadline)}
+                          </span>
+                        )}
                       </span>
                     ) : dispatchState?.linked_incident_worker ? (
                       <span className="text-indigo-800">
@@ -2241,38 +2248,54 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                   )}
 
                   {!dispatchState?.current && !dispatchState?.linked_incident_worker && (
-                    <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="space-y-2.5">
                       <p className="text-xs text-slate-500">
-                        Auto-offer to the next available worker with a 45s accept timer.
+                        Auto-offer to the next available worker with a 45s accept timer and optional work deadline.
                       </p>
-                      <Button
-                        size="sm"
-                        disabled={dispatchBusy || !detail.grievance.department_id}
-                        onClick={async () => {
-                          setDispatchBusy(true);
-                          try {
-                            const r = await api.triggerWorkerDispatch(detail.grievance.grievance_code, 45);
-                            const fresh = await api.getGrievanceDispatch(detail.grievance.grievance_code);
-                            setDispatchState(fresh);
-                            setNowMs(Date.now());
-                            setToast({
-                              kind: r.status === "NO_WORKERS_AVAILABLE" ? "error" : "success",
-                              text: r.message,
-                            });
-                            void loadCore();
-                          } catch (err) {
-                            setToast({
-                              kind: "error",
-                              text: err instanceof Error ? err.message : "Could not dispatch worker.",
-                            });
-                          } finally {
-                            setDispatchBusy(false);
-                          }
-                        }}
-                        className="h-8 rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700"
-                      >
-                        {dispatchBusy ? "Offering..." : "Auto-Assign Worker"}
-                      </Button>
+                      <div className="flex flex-wrap items-end justify-between gap-2">
+                        <label className="flex flex-col gap-1 text-[11px] font-medium text-slate-700">
+                          Work deadline
+                          <input
+                            type="datetime-local"
+                            value={workDeadline}
+                            onChange={(e) => setWorkDeadline(e.target.value)}
+                            className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-800 focus:border-emerald-600 focus:outline-none"
+                          />
+                        </label>
+                        <Button
+                          size="sm"
+                          disabled={dispatchBusy || !detail.grievance.department_id}
+                          onClick={async () => {
+                            setDispatchBusy(true);
+                            try {
+                              const deadlineIso = workDeadline ? new Date(workDeadline).toISOString() : null;
+                              const r = await api.triggerWorkerDispatch(
+                                detail.grievance.grievance_code,
+                                45,
+                                deadlineIso
+                              );
+                              const fresh = await api.getGrievanceDispatch(detail.grievance.grievance_code);
+                              setDispatchState(fresh);
+                              setNowMs(Date.now());
+                              setToast({
+                                kind: r.status === "NO_WORKERS_AVAILABLE" ? "error" : "success",
+                                text: r.message,
+                              });
+                              void loadCore();
+                            } catch (err) {
+                              setToast({
+                                kind: "error",
+                                text: err instanceof Error ? err.message : "Could not dispatch worker.",
+                              });
+                            } finally {
+                              setDispatchBusy(false);
+                            }
+                          }}
+                          className="h-8 rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700"
+                        >
+                          {dispatchBusy ? "Offering..." : "Auto-Assign Worker"}
+                        </Button>
+                      </div>
                     </div>
                   )}
 
@@ -2289,6 +2312,11 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                           </span>
                           <span className="font-mono text-xs font-bold text-amber-800">{leftSec}s left</span>
                         </div>
+                        {dispatchState.current.work_deadline && (
+                          <p className="text-[11px] font-medium text-amber-900">
+                            Work deadline: {formatShortTime(dispatchState.current.work_deadline)}
+                          </p>
+                        )}
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="text-[11px] text-amber-900">
                             Waiting for <strong>{dispatchState.current.worker_name}</strong> to accept in their Worker Portal.
@@ -2324,6 +2352,11 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                       <p className="font-semibold text-emerald-950">
                         Assigned to {dispatchState.current.worker_name} (working on site)
                       </p>
+                      {dispatchState.current.work_deadline && (
+                        <p className="mt-0.5 text-[11px] font-medium text-emerald-900">
+                          Work deadline: {formatShortTime(dispatchState.current.work_deadline)}
+                        </p>
+                      )}
                       <p className="mt-1 text-[11px] text-emerald-800">
                         Waiting for {dispatchState.current.worker_name} to upload Before/After proof photos &amp; work notes from their Worker Portal.
                       </p>
@@ -2541,22 +2574,19 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
 
                       {!isAdmin && verifications.length > 0 && (
                         <div className="flex flex-wrap justify-end gap-2 pt-1">
-                          {(TRANSITION_OPTIONS[detail.grievance.status] || []).includes("RESOLUTION_SUBMITTED") && (
+                          {!["RESOLVED", "CLOSED"].includes(detail.grievance.status) && (
                             <Button
                               size="sm"
                               onClick={async () => {
                                 try {
-                                  await api.updateStatus(
+                                  await api.manualApproveProof(
                                     detail.grievance.grievance_code,
-                                    "RESOLUTION_SUBMITTED",
-                                    `Manually verified and approved by department officer (${user.name}).`,
-                                    detail.grievance.resolution_text ||
-                                      `Verified manually by ${user.name} (${user.department_name || user.department_id}). Please confirm or dispute.`
+                                    `Verified manually by ${user.name} (${user.department_name || user.department_id}). Please confirm or dispute.`
                                   );
                                   await Promise.all([loadDetail(detail.grievance.grievance_code), loadCore()]);
                                   setToast({
                                     kind: "success",
-                                    text: "Manually verified by department officer — sent to citizen & Admin!",
+                                    text: "Verified manually — passed to Citizen & Admin!",
                                   });
                                 } catch (err) {
                                   setToast({
@@ -2568,7 +2598,7 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                               className="h-8 rounded-lg bg-emerald-700 text-xs font-semibold text-white hover:bg-emerald-800"
                             >
                               <CheckCircle2 className="h-3.5 w-3.5" />
-                              Approve Manually &amp; Send to Citizen
+                              Verified Manually — Pass to Citizen &amp; Admin
                             </Button>
                           )}
                           <Button

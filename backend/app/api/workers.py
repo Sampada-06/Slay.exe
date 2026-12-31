@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -33,6 +34,18 @@ class WorkerStatusUpdate(BaseModel):
 
 class DispatchCreateRequest(BaseModel):
     timeout_seconds: int = Field(default=DEFAULT_OFFER_TIMEOUT_SECONDS, ge=10, le=600)
+    work_deadline: str | None = None
+
+
+def _parse_optional_deadline(raw: str | None) -> datetime | None:
+    if not raw or not raw.strip():
+        return None
+    val = raw.strip().replace("Z", "+00:00")
+    try:
+        dt = datetime.fromisoformat(val)
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
 
 
 def _serialize_worker(w: FieldWorker) -> dict[str, Any]:
@@ -55,6 +68,7 @@ def _serialize_dispatch(d: WorkerDispatch, worker_name: str) -> dict[str, Any]:
         "status": d.status,
         "attempt_number": d.attempt_number,
         "offer_expires_at": _ensure_utc(d.offer_expires_at).isoformat(),
+        "work_deadline": _ensure_utc(d.work_deadline).isoformat() if d.work_deadline else None,
         "responded_at": _ensure_utc(d.responded_at).isoformat() if d.responded_at else None,
         "created_at": _ensure_utc(d.created_at).isoformat(),
     }
@@ -160,7 +174,8 @@ def trigger_worker_dispatch(
     if current_user.role == "officer" and g.department_id != current_user.department_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
     timeout = body.timeout_seconds if body else DEFAULT_OFFER_TIMEOUT_SECONDS
-    return auto_offer_worker(db, g, timeout_seconds=timeout)
+    deadline_dt = _parse_optional_deadline(body.work_deadline) if body else None
+    return auto_offer_worker(db, g, timeout_seconds=timeout, work_deadline=deadline_dt)
 
 
 @router.get("/worker/me")
@@ -220,6 +235,7 @@ def get_my_worker_portal(
                 "status": d.status,
                 "attempt_number": d.attempt_number,
                 "offer_expires_at": _ensure_utc(d.offer_expires_at).isoformat(),
+                "work_deadline": _ensure_utc(d.work_deadline).isoformat() if d.work_deadline else None,
                 "responded_at": _ensure_utc(d.responded_at).isoformat() if d.responded_at else None,
                 "grievance_code": g.grievance_code,
                 "ai_summary": g.ai_summary or g.complaint_text,
@@ -385,6 +401,71 @@ def api_complete_dispatch(
                 )
         db.commit()
     return res
+
+
+class ManualApproveRequest(BaseModel):
+    note: str | None = Field(default=None, max_length=1000)
+
+
+@router.post("/grievances/{grievance_code}/manual-approve")
+def manual_approve_proof(
+    grievance_code: str,
+    body: ManualApproveRequest | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Department Officer / Admin: manually verify suspicious/uncertain proof and pass to citizen & Admin."""
+    if current_user.role not in {"officer", "admin"}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Officer or Admin role required")
+    g = db.execute(select(Grievance).where(Grievance.grievance_code == grievance_code)).scalar_one_or_none()
+    if g is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Grievance not found")
+    if current_user.role == "officer" and g.department_id != current_user.department_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+    if g.status in {"RESOLVED", "CLOSED"}:
+        return {"status": g.status, "message": "Grievance is already resolved/closed."}
+
+    from backend.app.models.models import AuditLog, StatusHistory
+
+    note = (
+        (body.note or "").strip()
+        if body
+        else ""
+    ) or f"Verified manually by department officer ({current_user.name}) after inspecting submitted proof."
+
+    old_status = g.status
+    g.status = "RESOLUTION_SUBMITTED"
+    g.resolution_text = note
+    db.add(
+        StatusHistory(
+            grievance_id=g.id,
+            from_status=old_status,
+            to_status="RESOLUTION_SUBMITTED",
+            actor=f"user:{current_user.id}",
+            reason=note,
+        )
+    )
+    db.add(
+        AuditLog(
+            grievance_id=g.id,
+            actor=f"user:{current_user.id}",
+            action="officer_manual_photo_verification:APPROVED",
+            model=None,
+            confidence=None,
+            timestamp=datetime.now(timezone.utc),
+            reasoning=note,
+        )
+    )
+    db.commit()
+    db.refresh(g)
+    if g.citizen_email:
+        send_status_update_email(
+            db,
+            g,
+            event_label="Manually verified by department officer — please confirm or dispute",
+            note=note,
+        )
+    return {"status": g.status, "message": "Verified manually by department officer — sent to citizen & Admin!"}
 
 
 @router.post("/grievances/{grievance_code}/send-back-to-worker")

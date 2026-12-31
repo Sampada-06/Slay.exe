@@ -711,6 +711,7 @@ export const api = {
         status: string;
         attempt_number: number;
         offer_expires_at: string;
+        work_deadline?: string | null;
         responded_at: string | null;
       } | null;
       linked_incident_worker: {
@@ -725,16 +726,26 @@ export const api = {
         status: string;
         attempt_number: number;
         offer_expires_at: string;
+        work_deadline?: string | null;
         responded_at: string | null;
       }>;
     }>(`/api/grievances/${encodeURIComponent(code)}/dispatch`);
   },
-  triggerWorkerDispatch(code: string, timeout_seconds = 45) {
-    return request<{ status: string; message: string; worker_name?: string; offer_expires_at?: string }>(
+  triggerWorkerDispatch(code: string, timeout_seconds = 45, work_deadline?: string | null) {
+    return request<{ status: string; message: string; worker_name?: string; offer_expires_at?: string; work_deadline?: string | null }>(
       `/api/grievances/${encodeURIComponent(code)}/dispatch`,
       {
         method: "POST",
-        body: JSON.stringify({ timeout_seconds }),
+        body: JSON.stringify({ timeout_seconds, work_deadline: work_deadline || null }),
+      }
+    );
+  },
+  manualApproveProof(code: string, note?: string) {
+    return request<{ status: string; message: string }>(
+      `/api/grievances/${encodeURIComponent(code)}/manual-approve`,
+      {
+        method: "POST",
+        body: JSON.stringify({ note: note || null }),
       }
     );
   },
@@ -780,6 +791,7 @@ export const api = {
         status: string;
         attempt_number: number;
         offer_expires_at: string;
+        work_deadline?: string | null;
         responded_at: string | null;
         grievance_code: string;
         ai_summary: string;

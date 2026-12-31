@@ -121,6 +121,7 @@ def auto_offer_worker(
     grievance: Grievance,
     *,
     timeout_seconds: int = DEFAULT_OFFER_TIMEOUT_SECONDS,
+    work_deadline: datetime | None = None,
 ) -> dict[str, Any]:
     """Offer a grievance to the next available department worker with a timed accept window.
 
@@ -189,6 +190,9 @@ def auto_offer_worker(
 
     now = datetime.now(timezone.utc)
     expires = now + timedelta(seconds=max(10, min(timeout_seconds, 600)))
+    effective_deadline = _ensure_utc(work_deadline) if work_deadline else (
+        _ensure_utc(grievance.sla_deadline) if grievance.sla_deadline else (now + timedelta(hours=24))
+    )
     disp = WorkerDispatch(
         grievance_id=grievance.id,
         incident_id=grievance.incident_id,
@@ -196,6 +200,7 @@ def auto_offer_worker(
         status="OFFERED",
         attempt_number=attempt_num,
         offer_expires_at=expires,
+        work_deadline=effective_deadline,
         created_at=now,
     )
     db.add(disp)
@@ -203,7 +208,7 @@ def auto_offer_worker(
         db,
         grievance.id,
         "worker_dispatch:offered",
-        f"Attempt #{attempt_num}: Offered to {worker.name} ({worker.department_id}) with {timeout_seconds}s accept timer.",
+        f"Attempt #{attempt_num}: Offered to {worker.name} ({worker.department_id}) with {timeout_seconds}s accept timer and deadline {effective_deadline.strftime('%d %b %Y, %I:%M %p')}.",
     )
     db.commit()
     db.refresh(disp)
@@ -214,6 +219,7 @@ def auto_offer_worker(
         "worker_name": worker.name,
         "attempt_number": disp.attempt_number,
         "offer_expires_at": _ensure_utc(disp.offer_expires_at).isoformat(),
+        "work_deadline": _ensure_utc(disp.work_deadline).isoformat() if disp.work_deadline else None,
         "message": f"Offered to {worker.name} — {timeout_seconds}s to accept before auto-reassigning.",
     }
 

@@ -8,6 +8,20 @@ import { ToastBanner, type ToastMessage } from "@/components/ui/toast";
 
 type PortalData = Awaited<ReturnType<typeof api.getMyWorkerPortal>>;
 
+function formatDeadline(iso?: string | null): string | null {
+  if (!iso) return null;
+  try {
+    return new Date(iso).toLocaleString(undefined, {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return iso;
+  }
+}
+
 function compressImage(file: File): Promise<{ name: string; dataUrl: string }> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -204,6 +218,12 @@ export function WorkerPortal() {
                     {j.locality ? `${j.locality}, ` : ""}
                     {j.taluka || "Unknown taluka"} · Priority: {j.priority}
                   </p>
+                  {j.work_deadline && (
+                    <p className="inline-flex items-center gap-1 rounded-lg bg-amber-100/80 px-2.5 py-1 text-[11px] font-semibold text-amber-950">
+                      <Clock className="h-3.5 w-3.5 text-amber-700" />
+                      Deadline: {formatDeadline(j.work_deadline)}
+                    </p>
+                  )}
                   {citPhoto && (
                     <img
                       src={citPhoto.data_url}
@@ -287,6 +307,12 @@ export function WorkerPortal() {
                     {j.locality ? `${j.locality}, ` : ""}
                     {j.taluka || "Unknown taluka"}
                   </p>
+                  {j.work_deadline && (
+                    <p className="inline-flex items-center gap-1 rounded-lg bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-900 ring-1 ring-indigo-200/70">
+                      <Clock className="h-3.5 w-3.5 text-indigo-700" />
+                      Deadline: {formatDeadline(j.work_deadline)}
+                    </p>
+                  )}
 
                   {/* Before & After Photo Upload */}
                   <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">

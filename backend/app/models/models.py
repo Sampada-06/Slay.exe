@@ -462,5 +462,6 @@ class WorkerDispatch(Base):
     status: Mapped[str] = mapped_column(String(20), nullable=False)  # OFFERED, ACCEPTED, TIMED_OUT, DECLINED, COMPLETED
     attempt_number: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     offer_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    work_deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
