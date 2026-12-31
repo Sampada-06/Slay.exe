@@ -2289,26 +2289,10 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                           </span>
                           <span className="font-mono text-xs font-bold text-amber-800">{leftSec}s left</span>
                         </div>
-                        <div className="flex flex-wrap gap-2">
-                          <Button
-                            size="sm"
-                            disabled={dispatchBusy}
-                            onClick={async () => {
-                              setDispatchBusy(true);
-                              try {
-                                const r = await api.acceptDispatch(dispatchState.current!.id);
-                                const fresh = await api.getGrievanceDispatch(detail.grievance.grievance_code);
-                                setDispatchState(fresh);
-                                setToast({ kind: "success", text: r.message });
-                                void loadCore();
-                              } finally {
-                                setDispatchBusy(false);
-                              }
-                            }}
-                            className="h-7 rounded-lg bg-emerald-600 px-3 text-[11px] font-semibold text-white hover:bg-emerald-700"
-                          >
-                            Accept Task
-                          </Button>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] text-amber-900">
+                            Waiting for <strong>{dispatchState.current.worker_name}</strong> to accept in their Worker Portal.
+                          </span>
                           <Button
                             size="sm"
                             variant="outline"
@@ -2336,117 +2320,12 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                   })()}
 
                   {dispatchState?.current && dispatchState.current.status === "ACCEPTED" && (
-                    <div className="space-y-2.5 rounded-xl bg-emerald-50/80 p-3 text-xs ring-1 ring-emerald-200">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-semibold text-emerald-950">
-                          Assigned to {dispatchState.current.worker_name} (working on site)
-                        </span>
-                      </div>
-
-                      {/* Worker uploads proof-of-work Before (if citizen didn't) & After photo right here */}
-                      <div className="space-y-2 rounded-lg bg-white/80 p-2.5 ring-1 ring-emerald-200/70">
-                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                          {citizenBeforePhoto ? (
-                            <div className="flex items-center gap-2 text-[11px] text-emerald-800">
-                              <img
-                                src={citizenBeforePhoto.data_url}
-                                alt="Citizen before photo"
-                                className="h-8 w-10 rounded object-cover ring-1 ring-emerald-300"
-                              />
-                              <span className="truncate font-medium">Before photo (from citizen)</span>
-                            </div>
-                          ) : (
-                            <label className="flex min-w-0 cursor-pointer items-center gap-2 rounded-md border border-dashed border-slate-300 px-2 py-1.5 text-[11px] text-slate-700 hover:border-emerald-500">
-                              <Camera className="h-3.5 w-3.5 shrink-0 text-slate-500" />
-                              <span className="truncate">
-                                {beforeFile ? `Before: ${beforeFile.name}` : "Upload Before photo"}
-                              </span>
-                              <input
-                                type="file"
-                                accept="image/*"
-                                onChange={(e) => setBeforeFile(e.target.files?.[0] || null)}
-                                className="sr-only"
-                              />
-                            </label>
-                          )}
-
-                          <label className="flex min-w-0 cursor-pointer items-center gap-2 rounded-md border border-dashed border-emerald-400 px-2 py-1.5 text-[11px] text-slate-700 hover:bg-emerald-50/50">
-                            <Camera className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
-                            <span className="truncate">
-                              {afterFile ? `After: ${afterFile.name}` : "Upload After photo"}
-                            </span>
-                            <input
-                              type="file"
-                              accept="image/*"
-                              onChange={(e) => setAfterFile(e.target.files?.[0] || null)}
-                              className="sr-only"
-                            />
-                          </label>
-                        </div>
-                        <div className="flex justify-end">
-                        <Button
-                          size="sm"
-                          disabled={dispatchBusy || verifyingPhotos}
-                          onClick={async () => {
-                            setDispatchBusy(true);
-                            try {
-                              // If worker attached an After photo and a Before photo exists, auto-run anti-spoofing verification!
-                              if (afterFile && (citizenBeforePhoto || beforeFile)) {
-                                setVerifyingPhotos(true);
-                                const readB64 = (file: File) =>
-                                  new Promise<string>((resolve, reject) => {
-                                    const reader = new FileReader();
-                                    reader.onload = () => resolve(String(reader.result || ""));
-                                    reader.onerror = () => reject(new Error("Could not read file"));
-                                    reader.readAsDataURL(file);
-                                  });
-                                const [b64Before, b64After] = await Promise.all([
-                                  beforeFile ? readB64(beforeFile) : Promise.resolve(citizenBeforePhoto!.data_url),
-                                  readB64(afterFile),
-                                ]);
-                                await api.verifyRepair(detail.grievance.grievance_code, {
-                                  before_image_b64: b64Before,
-                                  after_image_b64: b64After,
-                                  before_filename: beforeFile ? beforeFile.name : citizenBeforePhoto!.filename,
-                                  after_filename: afterFile.name,
-                                });
-                                const vers = await api.listVerifications(detail.grievance.grievance_code);
-                                setVerifications(vers);
-                                setShowPhotoPanel(true);
-                                setAfterFile(null);
-                              }
-                              const r = await api.completeDispatch(dispatchState.current!.id);
-                              const fresh = await api.getGrievanceDispatch(detail.grievance.grievance_code);
-                              setDispatchState(fresh);
-                              setToast({
-                                kind: "success",
-                                text: afterFile
-                                  ? `${dispatchState.current!.worker_name} submitted proof photo & completed task — officer review ready!`
-                                  : r.message,
-                              });
-                              void loadCore();
-                            } catch (err) {
-                              setToast({
-                                kind: "error",
-                                text: err instanceof Error ? err.message : "Could not complete worker task.",
-                              });
-                            } finally {
-                              setVerifyingPhotos(false);
-                              setDispatchBusy(false);
-                            }
-                          }}
-                          className="h-7 shrink-0 rounded-lg bg-emerald-700 px-3 text-[11px] font-semibold text-white hover:bg-emerald-800"
-                        >
-                          {dispatchBusy || verifyingPhotos
-                            ? "Submitting..."
-                            : afterFile
-                            ? "Submit Proof & Complete"
-                            : "Mark Task Done"}
-                        </Button>
-                        </div>
-                      </div>
-                      <p className="text-[10px] text-emerald-900/80">
-                        Worker submits Before (if missing) &amp; After photos here; the department officer reviews &amp; approves below.
+                    <div className="rounded-xl bg-emerald-50/80 p-3 text-xs ring-1 ring-emerald-200">
+                      <p className="font-semibold text-emerald-950">
+                        Assigned to {dispatchState.current.worker_name} (working on site)
+                      </p>
+                      <p className="mt-1 text-[11px] text-emerald-800">
+                        Waiting for {dispatchState.current.worker_name} to upload Before/After proof photos &amp; work notes from their Worker Portal.
                       </p>
                     </div>
                   )}
@@ -2639,160 +2518,59 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
 
                   {showPhotoPanel && (
                     <div className="space-y-3 border-t border-slate-100 px-4 py-3.5">
-                      {!isAdmin && (
-                      <>
-                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                        <label className="flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-slate-300 bg-slate-50/60 px-3 py-3 text-center transition-colors hover:border-indigo-400 hover:bg-indigo-50/30">
-                          <span className="text-xs font-semibold text-slate-700">Before photo</span>
-                          {citizenBeforePhoto && !beforeFile ? (
-                            <>
-                              <img
-                                src={citizenBeforePhoto.data_url}
-                                alt="Citizen before photo"
-                                className="h-14 w-20 rounded-lg object-cover ring-1 ring-emerald-300"
-                              />
-                              <span className="text-[10px] font-medium text-emerald-700">
-                                Attached by citizen (click to replace)
-                              </span>
-                            </>
-                          ) : (
-                            <span className="max-w-full truncate text-[11px] text-slate-500">
-                              {beforeFile ? beforeFile.name : "Click to choose image"}
-                            </span>
-                          )}
-                          <input
-                            type="file"
-                            accept="image/*"
-                            onChange={(e) => setBeforeFile(e.target.files?.[0] || null)}
-                            className="sr-only"
+                      {/* Citizen-submitted Before photo (read-only view for Department Officer & Admin) */}
+                      {citizenBeforePhoto && (
+                        <div className="flex items-center gap-3 rounded-xl bg-slate-50 p-2.5 ring-1 ring-slate-200/70">
+                          <img
+                            src={citizenBeforePhoto.data_url}
+                            alt="Citizen before photo"
+                            className="h-14 w-20 rounded-lg object-cover ring-1 ring-emerald-300"
                           />
-                        </label>
-                        <label className="flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-slate-300 bg-slate-50/60 px-3 py-3 text-center transition-colors hover:border-teal-400 hover:bg-teal-50/30">
-                          <span className="text-xs font-semibold text-slate-700">After photo</span>
-                          <span className="max-w-full truncate text-[11px] text-slate-500">
-                            {afterFile ? afterFile.name : "Click to choose image"}
-                          </span>
-                          <input
-                            type="file"
-                            accept="image/*"
-                            onChange={(e) => setAfterFile(e.target.files?.[0] || null)}
-                            className="sr-only"
-                          />
-                        </label>
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setShowGpsFields((v) => !v)}
-                          className="text-[11px] font-medium text-indigo-700 hover:underline"
-                        >
-                          {showGpsFields ? "Hide GPS coordinates" : "+ Add GPS coordinates (optional)"}
-                        </button>
-                        <Button
-                          size="sm"
-                          disabled={(!beforeFile && !citizenBeforePhoto) || !afterFile || verifyingPhotos}
-                          onClick={async () => {
-                            if ((!beforeFile && !citizenBeforePhoto) || !afterFile || !detail) return;
-                            setVerifyingPhotos(true);
-                            const readB64 = (file: File) =>
-                              new Promise<string>((resolve, reject) => {
-                                const reader = new FileReader();
-                                reader.onload = () => resolve(String(reader.result || ""));
-                                reader.onerror = () => reject(new Error("Could not read file"));
-                                reader.readAsDataURL(file);
-                              });
-                            try {
-                              const [b64Before, b64After] = await Promise.all([
-                                beforeFile ? readB64(beforeFile) : Promise.resolve(citizenBeforePhoto!.data_url),
-                                readB64(afterFile),
-                              ]);
-                              const beforeGps =
-                                beforeLat.trim() && beforeLon.trim()
-                                  ? { lat: Number(beforeLat), lon: Number(beforeLon) }
-                                  : null;
-                              const afterGps =
-                                afterLat.trim() && afterLon.trim()
-                                  ? { lat: Number(afterLat), lon: Number(afterLon) }
-                                  : null;
-                              await api.verifyRepair(detail.grievance.grievance_code, {
-                                before_image_b64: b64Before,
-                                after_image_b64: b64After,
-                                before_filename: beforeFile ? beforeFile.name : citizenBeforePhoto!.filename,
-                                after_filename: afterFile.name,
-                                before_gps: beforeGps,
-                                after_gps: afterGps,
-                              });
-                              const vers = await api.listVerifications(detail.grievance.grievance_code);
-                              setVerifications(vers);
-                              setToast({ kind: "success", text: "Repair photos analyzed (human review required)." });
-                            } catch (err) {
-                              const msg = err instanceof Error ? err.message : "Could not inspect uploaded photos.";
-                              console.error("Photo verification error:", err);
-                              setToast({
-                                kind: "error",
-                                text:
-                                  msg.includes("404") || msg.toLowerCase().includes("not found")
-                                    ? "Backend is still deploying or endpoint not ready yet. Please retry in a minute."
-                                    : msg || "Could not inspect uploaded photos.",
-                              });
-                            } finally {
-                              setVerifyingPhotos(false);
-                            }
-                          }}
-                          className="h-8 rounded-lg bg-teal-700 px-3.5 text-xs font-semibold text-white hover:bg-teal-800"
-                        >
-                          {verifyingPhotos ? "Checking..." : "Verify Photos"}
-                        </Button>
-                      </div>
-
-                      {showGpsFields && (
-                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 text-[11px]">
-                          <input
-                            type="text"
-                            value={beforeLat}
-                            onChange={(e) => setBeforeLat(e.target.value)}
-                            placeholder="Before lat"
-                            className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5"
-                          />
-                          <input
-                            type="text"
-                            value={beforeLon}
-                            onChange={(e) => setBeforeLon(e.target.value)}
-                            placeholder="Before lon"
-                            className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5"
-                          />
-                          <input
-                            type="text"
-                            value={afterLat}
-                            onChange={(e) => setAfterLat(e.target.value)}
-                            placeholder="After lat"
-                            className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5"
-                          />
-                          <input
-                            type="text"
-                            value={afterLon}
-                            onChange={(e) => setAfterLon(e.target.value)}
-                            placeholder="After lon"
-                            className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5"
-                          />
+                          <div className="text-[11px]">
+                            <p className="font-semibold text-slate-800">Citizen Before Photo</p>
+                            <p className="text-slate-500">Submitted with the original complaint</p>
+                          </div>
                         </div>
                       )}
 
-                      <p className="text-[11px] text-slate-400">
-                        AI checks assist review only — a human officer must approve every repair.
-                      </p>
-                      </>
-                      )}
-
-                      {isAdmin && verifications.length === 0 && (
+                      {verifications.length === 0 && (
                         <p className="text-xs text-slate-500">
-                          Waiting for field worker proof photos and department officer review.
+                          Waiting for the field worker to submit Before/After proof photos from their Worker Portal.
                         </p>
                       )}
 
                       {!isAdmin && verifications.length > 0 && (
                         <div className="flex flex-wrap justify-end gap-2 pt-1">
+                          {(TRANSITION_OPTIONS[detail.grievance.status] || []).includes("RESOLUTION_SUBMITTED") && (
+                            <Button
+                              size="sm"
+                              onClick={async () => {
+                                try {
+                                  await api.updateStatus(
+                                    detail.grievance.grievance_code,
+                                    "RESOLUTION_SUBMITTED",
+                                    `Manually verified and approved by department officer (${user.name}).`,
+                                    detail.grievance.resolution_text ||
+                                      `Verified manually by ${user.name} (${user.department_name || user.department_id}). Please confirm or dispute.`
+                                  );
+                                  await Promise.all([loadDetail(detail.grievance.grievance_code), loadCore()]);
+                                  setToast({
+                                    kind: "success",
+                                    text: "Manually verified by department officer — sent to citizen & Admin!",
+                                  });
+                                } catch (err) {
+                                  setToast({
+                                    kind: "error",
+                                    text: err instanceof Error ? err.message : "Could not approve manually.",
+                                  });
+                                }
+                              }}
+                              className="h-8 rounded-lg bg-emerald-700 text-xs font-semibold text-white hover:bg-emerald-800"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              Approve Manually &amp; Send to Citizen
+                            </Button>
+                          )}
                           <Button
                             size="sm"
                             variant="outline"
