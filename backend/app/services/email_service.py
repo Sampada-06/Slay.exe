@@ -55,7 +55,17 @@ def send_email_message(to_email: str, subject: str, text_body: str, html_body: s
 def send_submission_confirmation_email(db: Session, grievance: Grievance, to_email: str | None) -> str:
     """Send citizen a confirmation email containing their full submitted form draft for reference."""
     recipient = (to_email or grievance.citizen_email or "").strip()
+    loc = ", ".join(p for p in [grievance.broad_location_locality, grievance.broad_location_taluka] if p) or "Not specified"
     if not recipient:
+        try:
+            send_grievance_whatsapp(
+                db,
+                grievance,
+                event_label="Complaint received",
+                note=f"Category: {grievance.category_id or 'Human Triage'} | Location: {loc}",
+            )
+        except Exception as exc:
+            logger.warning("WhatsApp confirmation skipped for %s: %s", grievance.grievance_code, exc)
         return "SKIPPED_NO_EMAIL"
 
     dept_label = "Pending assignment"
@@ -63,7 +73,6 @@ def send_submission_confirmation_email(db: Session, grievance: Grievance, to_ema
         dept = db.get(Department, grievance.department_id)
         dept_label = f"{dept.department_name} ({dept.department_id})" if dept else grievance.department_id
 
-    loc = ", ".join(p for p in [grievance.broad_location_locality, grievance.broad_location_taluka] if p) or "Not specified"
     sla_text = grievance.sla_deadline.strftime("%d %b %Y, %I:%M %p") if grievance.sla_deadline else "To be confirmed"
     summary = grievance.ai_summary or grievance.complaint_text
 
@@ -149,6 +158,10 @@ def send_status_update_email(
     """Send citizen an email update on status change, worker assignment, resolution, dispute, or escalation."""
     recipient = (grievance.citizen_email or "").strip()
     if not recipient:
+        try:
+            send_grievance_whatsapp(db, grievance, event_label=event_label, note=note)
+        except Exception as exc:
+            logger.warning("WhatsApp status update skipped for %s: %s", grievance.grievance_code, exc)
         return "SKIPPED_NO_EMAIL"
 
     subject = f"[Complain Solver] Update on {grievance.grievance_code}: {event_label}"
