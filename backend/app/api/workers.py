@@ -303,7 +303,7 @@ def api_accept_offer(
     res = accept_offer(db, d)
     if res.get("status") == "ACCEPTED":
         g = db.get(Grievance, d.grievance_id)
-        if g and g.citizen_email:
+        if g:
             send_status_update_email(
                 db,
                 g,
@@ -392,13 +392,12 @@ def api_complete_dispatch(
                 )
             except Exception:
                 pass
-            if g.citizen_email:
-                send_status_update_email(
-                    db,
-                    g,
-                    event_label="Work completed — please confirm or dispute",
-                    note=note or "Field worker uploaded repair proof. Please log in to confirm or dispute.",
-                )
+            send_status_update_email(
+                db,
+                g,
+                event_label="Work completed — please confirm or dispute",
+                note=note or "Field worker uploaded repair proof. Please log in to confirm or dispute.",
+            )
         db.commit()
     return res
 
@@ -458,13 +457,12 @@ def manual_approve_proof(
     )
     db.commit()
     db.refresh(g)
-    if g.citizen_email:
-        send_status_update_email(
-            db,
-            g,
-            event_label="Manually verified by department officer — please confirm or dispute",
-            note=note,
-        )
+    send_status_update_email(
+        db,
+        g,
+        event_label="Manually verified by department officer — please confirm or dispute",
+        note=note,
+    )
     return {"status": g.status, "message": "Verified manually by department officer — sent to citizen & Admin!"}
 
 
@@ -557,13 +555,12 @@ def admin_decision(
     db.commit()
     db.refresh(g)
 
-    if g.citizen_email:
-        label = (
-            "Application placed on hold by Supervisor for review"
-            if target_status == "ON_HOLD"
-            else "Application rejected by Supervisor"
-        )
-        send_status_update_email(db, g, event_label=label, note=reason)
+    label = (
+        "Application placed on hold by Supervisor for review"
+        if target_status == "ON_HOLD"
+        else "Application rejected by Supervisor"
+    )
+    send_status_update_email(db, g, event_label=label, note=reason)
 
     return {
         "status": g.status,

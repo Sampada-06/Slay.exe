@@ -429,7 +429,7 @@ def create_grievance(
     def _bg_send_confirm(gid: int) -> None:
         with SessionLocal() as bg_db:
             g_bg = bg_db.get(Grievance, gid)
-            if g_bg and g_bg.citizen_email:
+            if g_bg:
                 send_submission_confirmation_email(bg_db, g_bg, g_bg.citizen_email)
 
     if body.run_async:
@@ -677,13 +677,12 @@ def confirm_resolution(
     )
     db.commit()
     db.refresh(g)
-    if g.citizen_email:
-        send_status_update_email(
-            db,
-            g,
-            event_label="Resolution confirmed and case closed",
-            note="Thank you for confirming the resolution.",
-        )
+    send_status_update_email(
+        db,
+        g,
+        event_label="Resolution confirmed and case closed",
+        note="Thank you for confirming the resolution.",
+    )
     return {"grievance": _serialize_grievance(g, db)}
 
 
@@ -753,13 +752,12 @@ def dispute_resolution(
     )
     db.commit()
     db.refresh(g)
-    if g.citizen_email:
-        send_status_update_email(
-            db,
-            g,
-            event_label="Complaint reopened after your dispute",
-            note=f"Reason: {body.reason}. Your case has been escalated for review.",
-        )
+    send_status_update_email(
+        db,
+        g,
+        event_label="Complaint reopened after your dispute",
+        note=f"Reason: {body.reason}. Your case has been escalated for review.",
+    )
     return {
         "grievance": _serialize_grievance(g, db),
         "dispute_id": dispute.id,
@@ -820,13 +818,12 @@ def officer_update_status(
     )
     db.commit()
     db.refresh(g)
-    if g.citizen_email:
-        send_status_update_email(
-            db,
-            g,
-            event_label=f"Status updated to {body.to_status}",
-            note=body.resolution_text or body.reason,
-        )
+    send_status_update_email(
+        db,
+        g,
+        event_label=f"Status updated to {body.to_status}",
+        note=body.resolution_text or body.reason,
+    )
     return {"grievance": _serialize_grievance(g, db)}
 
 
@@ -889,13 +886,12 @@ def admin_assign_department(
     )
     db.commit()
     db.refresh(g)
-    if g.citizen_email:
-        send_status_update_email(
-            db,
-            g,
-            event_label=f"Assigned to {dept.department_name} ({dept.department_id})",
-            note=body.reason,
-        )
+    send_status_update_email(
+        db,
+        g,
+        event_label=f"Assigned to {dept.department_name} ({dept.department_id})",
+        note=body.reason,
+    )
     return {"grievance": _serialize_grievance(g, db)}
 
 
