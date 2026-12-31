@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Camera, CheckCircle2, Clock, MapPin, RefreshCw, ShieldAlert, Wrench } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Camera, CheckCircle2, Clock, MapPin, RefreshCw, ShieldAlert, Upload, Video, Wrench, X } from "lucide-react";
 import { api } from "@/lib/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -7,6 +7,20 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ToastBanner, type ToastMessage } from "@/components/ui/toast";
 
 type PortalData = Awaited<ReturnType<typeof api.getMyWorkerPortal>>;
+
+type PickedPhoto = {
+  name: string;
+  dataUrl: string;
+  source: "live_camera" | "file_upload";
+  gps?: { lat: number; lon: number; accuracy?: number } | null;
+  takenAt?: string;
+};
+
+type CameraTarget = {
+  dispatchId: number;
+  grievanceCode: string;
+  slot: "before" | "after";
+};
 
 function formatDeadline(iso?: string | null): string | null {
   if (!iso) return null;
@@ -60,9 +74,139 @@ export function WorkerPortal() {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [beforePhotos, setBeforePhotos] = useState<Record<string, { filename: string; data_url: string } | null>>({});
-  const [pickedBefore, setPickedBefore] = useState<Record<number, { name: string; dataUrl: string }>>({});
-  const [pickedAfter, setPickedAfter] = useState<Record<number, { name: string; dataUrl: string }>>({});
+  const [pickedBefore, setPickedBefore] = useState<Record<number, PickedPhoto>>({});
+  const [pickedAfter, setPickedAfter] = useState<Record<number, PickedPhoto>>({});
+  const [captureMode, setCaptureMode] = useState<Record<number, "camera" | "file">>({});
   const [workNotes, setWorkNotes] = useState<Record<number, string>>({});
+
+  // Live Camera + GPS Modal State
+  const [cameraTarget, setCameraTarget] = useState<CameraTarget | null>(null);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [liveGps, setLiveGps] = useState<{ lat: number; lon: number; accuracy?: number } | null>(null);
+  const [gpsStatus, setGpsStatus] = useState<"idle" | "locating" | "locked" | "error">("idle");
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+
+  function stopCamera() {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((tr) => tr.stop());
+      streamRef.current = null;
+    }
+    setCameraTarget(null);
+    setCameraError(null);
+    setLiveGps(null);
+    setGpsStatus("idle");
+  }
+
+  async function openLiveCamera(target: CameraTarget) {
+    setCameraTarget(target);
+    setCameraError(null);
+    setLiveGps(null);
+    setGpsStatus("locating");
+
+    if (typeof navigator !== "undefined" && navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          setLiveGps({
+            lat: Number(pos.coords.latitude.toFixed(6)),
+            lon: Number(pos.coords.longitude.toFixed(6)),
+            accuracy: Math.round(pos.coords.accuracy),
+          });
+          setGpsStatus("locked");
+        },
+        () => {
+          setGpsStatus("error");
+        },
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+      );
+    } else {
+      setGpsStatus("error");
+    }
+
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setCameraError("Camera API is unavailable. Use https:// or localhost, or switch to File Upload.");
+        return;
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: "environment" } },
+        audio: false,
+      });
+      streamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play().catch(() => {});
+      }
+    } catch {
+      setCameraError("Camera access was denied or no camera found. Allow camera permission or switch to File Upload.");
+    }
+  }
+
+  function snapLivePhoto() {
+    if (!cameraTarget || !videoRef.current) return;
+    const video = videoRef.current;
+    if (!video.videoWidth || !video.videoHeight) return;
+
+    const maxW = 1024;
+    const scale = video.videoWidth > maxW ? maxW / video.videoWidth : 1;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+    canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+    // Stamp tamper-evident watermark bar (GRV ID, Live GPS, Timestamp)
+    const nowIso = new Date().toISOString();
+    const displayTime = new Date(nowIso).toLocaleString();
+    const gpsText = liveGps
+      ? `GPS ${liveGps.lat.toFixed(5)}, ${liveGps.lon.toFixed(5)}${liveGps.accuracy ? ` (±${liveGps.accuracy}m)` : ""}`
+      : "GPS unavailable";
+    const barH = Math.max(36, Math.round(canvas.height * 0.085));
+    ctx.fillStyle = "rgba(15, 23, 42, 0.78)";
+    ctx.fillRect(0, canvas.height - barH, canvas.width, barH);
+    ctx.fillStyle = "#5eead4";
+    const fontPx = Math.max(11, Math.round(canvas.width * 0.018));
+    ctx.font = `bold ${fontPx}px sans-serif`;
+    ctx.fillText(
+      `LIVE CAMERA  •  ${cameraTarget.grievanceCode}  •  ${cameraTarget.slot.toUpperCase()}`,
+      12,
+      canvas.height - barH + fontPx + 4
+    );
+    ctx.fillStyle = "#f8fafc";
+    ctx.font = `${Math.max(10, Math.round(fontPx * 0.88))}px monospace`;
+    ctx.fillText(`${gpsText}  •  ${displayTime}`, 12, canvas.height - 8);
+
+    const photo: PickedPhoto = {
+      name: `${cameraTarget.grievanceCode}_${cameraTarget.slot}_live.jpg`,
+      dataUrl: canvas.toDataURL("image/jpeg", 0.82),
+      source: "live_camera",
+      gps: liveGps,
+      takenAt: nowIso,
+    };
+
+    if (cameraTarget.slot === "before") {
+      setPickedBefore((prev) => ({ ...prev, [cameraTarget.dispatchId]: photo }));
+    } else {
+      setPickedAfter((prev) => ({ ...prev, [cameraTarget.dispatchId]: photo }));
+    }
+    setToast({
+      kind: "success",
+      text: liveGps
+        ? `Live ${cameraTarget.slot} photo captured with GPS lock!`
+        : `Live ${cameraTarget.slot} photo captured (GPS permission unavailable).`,
+    });
+    stopCamera();
+  }
+
+  useEffect(() => {
+    return () => {
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((tr) => tr.stop());
+      }
+    };
+  }, []);
 
   async function loadPortal() {
     setLoading(true);
@@ -314,8 +458,39 @@ export function WorkerPortal() {
                     </p>
                   )}
 
-                  {/* Before & After Photo Upload */}
-                  <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
+                  {/* Capture Mode Toggle: Live Camera + GPS (default) vs File Upload (kept for demo/fallback) */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <span className="text-[11px] font-semibold text-slate-700">Proof Capture Method</span>
+                    <div className="inline-flex rounded-lg bg-slate-100 p-0.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setCaptureMode((prev) => ({ ...prev, [j.dispatch_id]: "camera" }))}
+                        className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                          (captureMode[j.dispatch_id] || "camera") === "camera"
+                            ? "bg-emerald-700 text-white shadow-sm"
+                            : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        <Video className="h-3 w-3" />
+                        Live Camera + GPS
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCaptureMode((prev) => ({ ...prev, [j.dispatch_id]: "file" }))}
+                        className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                          (captureMode[j.dispatch_id] || "camera") === "file"
+                            ? "bg-white text-slate-900 shadow-sm"
+                            : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        <Upload className="h-3 w-3" />
+                        File Upload
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Before & After Photo Capture / Upload */}
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-3 text-center">
                       <p className="mb-1.5 font-semibold text-slate-700">Before Photo</p>
                       {citPhoto && !ownBefore ? (
@@ -328,11 +503,36 @@ export function WorkerPortal() {
                           <p className="text-[10px] font-medium text-emerald-700">From citizen</p>
                         </div>
                       ) : ownBefore ? (
-                        <img
-                          src={ownBefore.dataUrl}
-                          alt="Worker before photo"
-                          className="mx-auto max-h-32 rounded-lg object-cover ring-1 ring-indigo-300"
-                        />
+                        <div className="space-y-1">
+                          <img
+                            src={ownBefore.dataUrl}
+                            alt="Worker before photo"
+                            className="mx-auto max-h-32 rounded-lg object-cover ring-1 ring-indigo-300"
+                          />
+                          <p className="text-[10px] font-medium text-teal-800">
+                            {ownBefore.source === "live_camera"
+                              ? ownBefore.gps
+                                ? `Live Camera · ${ownBefore.gps.lat.toFixed(4)}, ${ownBefore.gps.lon.toFixed(4)}`
+                                : "Live Camera"
+                              : "File upload"}
+                          </p>
+                        </div>
+                      ) : (captureMode[j.dispatch_id] || "camera") === "camera" ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() =>
+                            void openLiveCamera({
+                              dispatchId: j.dispatch_id,
+                              grievanceCode: j.grievance_code,
+                              slot: "before",
+                            })
+                          }
+                          className="h-8 rounded-lg border-teal-300 bg-white text-[11px] font-semibold text-teal-900 hover:bg-teal-50"
+                        >
+                          <Video className="h-3.5 w-3.5" />
+                          Take Live Before Photo
+                        </Button>
                       ) : (
                         <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700 ring-1 ring-slate-200 hover:bg-slate-100">
                           <Camera className="h-3.5 w-3.5" />
@@ -345,7 +545,10 @@ export function WorkerPortal() {
                               const f = e.target.files?.[0];
                               if (!f) return;
                               const c = await compressImage(f);
-                              setPickedBefore((prev) => ({ ...prev, [j.dispatch_id]: c }));
+                              setPickedBefore((prev) => ({
+                                ...prev,
+                                [j.dispatch_id]: { ...c, source: "file_upload" },
+                              }));
                             }}
                           />
                         </label>
@@ -355,27 +558,57 @@ export function WorkerPortal() {
                     <div className="rounded-xl border border-dashed border-emerald-400 bg-emerald-50/40 p-3 text-center">
                       <p className="mb-1.5 font-semibold text-emerald-900">After Photo (Proof of Work)</p>
                       {ownAfter && (
-                        <img
-                          src={ownAfter.dataUrl}
-                          alt="Worker after photo"
-                          className="mx-auto mb-2 max-h-32 rounded-lg object-cover ring-1 ring-emerald-300"
-                        />
+                        <div className="mb-2 space-y-1">
+                          <img
+                            src={ownAfter.dataUrl}
+                            alt="Worker after photo"
+                            className="mx-auto max-h-32 rounded-lg object-cover ring-1 ring-emerald-300"
+                          />
+                          <p className="text-[10px] font-medium text-emerald-800">
+                            {ownAfter.source === "live_camera"
+                              ? ownAfter.gps
+                                ? `Live Camera · ${ownAfter.gps.lat.toFixed(4)}, ${ownAfter.gps.lon.toFixed(4)}`
+                                : "Live Camera"
+                              : "File upload"}
+                          </p>
+                        </div>
                       )}
-                      <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-[11px] font-semibold text-emerald-800 ring-1 ring-emerald-300 hover:bg-emerald-50">
-                        <Camera className="h-3.5 w-3.5" />
-                        {ownAfter ? "Change After Photo" : "Upload After Photo"}
-                        <input
-                          type="file"
-                          accept="image/*"
-                          className="sr-only"
-                          onChange={async (e) => {
-                            const f = e.target.files?.[0];
-                            if (!f) return;
-                            const c = await compressImage(f);
-                            setPickedAfter((prev) => ({ ...prev, [j.dispatch_id]: c }));
-                          }}
-                        />
-                      </label>
+                      {(captureMode[j.dispatch_id] || "camera") === "camera" ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() =>
+                            void openLiveCamera({
+                              dispatchId: j.dispatch_id,
+                              grievanceCode: j.grievance_code,
+                              slot: "after",
+                            })
+                          }
+                          className="h-8 rounded-lg border-emerald-400 bg-white text-[11px] font-semibold text-emerald-900 hover:bg-emerald-50"
+                        >
+                          <Video className="h-3.5 w-3.5" />
+                          {ownAfter ? "Retake Live After Photo" : "Take Live After Photo"}
+                        </Button>
+                      ) : (
+                        <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-[11px] font-semibold text-emerald-800 ring-1 ring-emerald-300 hover:bg-emerald-50">
+                          <Camera className="h-3.5 w-3.5" />
+                          {ownAfter ? "Change After Photo" : "Upload After Photo"}
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="sr-only"
+                            onChange={async (e) => {
+                              const f = e.target.files?.[0];
+                              if (!f) return;
+                              const c = await compressImage(f);
+                              setPickedAfter((prev) => ({
+                                ...prev,
+                                [j.dispatch_id]: { ...c, source: "file_upload" },
+                              }));
+                            }}
+                          />
+                        </label>
+                      )}
                     </div>
                   </div>
 
@@ -410,6 +643,10 @@ export function WorkerPortal() {
                             after_image_b64: ownAfter.dataUrl,
                             before_filename: bName,
                             after_filename: ownAfter.name,
+                            before_gps: ownBefore?.gps ? { lat: ownBefore.gps.lat, lon: ownBefore.gps.lon } : null,
+                            after_gps: ownAfter.gps ? { lat: ownAfter.gps.lat, lon: ownAfter.gps.lon } : null,
+                            before_taken_at: ownBefore?.takenAt || null,
+                            after_taken_at: ownAfter.takenAt || null,
                           });
                           await api.completeDispatch(j.dispatch_id, workNotes[j.dispatch_id]?.trim() || undefined);
                           setToast({
@@ -491,6 +728,76 @@ export function WorkerPortal() {
               </CardContent>
             </Card>
           ))}
+        </div>
+      )}
+
+      {/* Live Camera + GPS Capture Modal (no gallery/file picker) */}
+      {cameraTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md space-y-3 rounded-2xl bg-white p-4 shadow-2xl">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Live Camera — {cameraTarget.slot === "before" ? "Before Photo" : "After Photo"}
+                </h3>
+                <p className="font-mono text-[11px] text-slate-500">{cameraTarget.grievanceCode}</p>
+              </div>
+              <button
+                type="button"
+                onClick={stopCamera}
+                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                aria-label="Close camera"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 text-[11px]">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
+                <MapPin className="h-3.5 w-3.5 text-teal-700" />
+                Live GPS
+              </span>
+              {gpsStatus === "locked" && liveGps ? (
+                <span className="font-mono font-semibold text-emerald-700">
+                  {liveGps.lat.toFixed(5)}, {liveGps.lon.toFixed(5)}
+                  {liveGps.accuracy ? ` (±${liveGps.accuracy}m)` : ""}
+                </span>
+              ) : gpsStatus === "locating" ? (
+                <span className="text-amber-700">Getting GPS location...</span>
+              ) : (
+                <span className="text-amber-700">GPS unavailable (photo still stamped)</span>
+              )}
+            </div>
+
+            {cameraError ? (
+              <div className="rounded-xl bg-red-50 p-4 text-center text-xs text-red-800">{cameraError}</div>
+            ) : (
+              <div className="overflow-hidden rounded-xl bg-slate-900">
+                <video
+                  ref={videoRef}
+                  playsInline
+                  muted
+                  autoPlay
+                  className="aspect-[4/3] w-full object-cover"
+                />
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2">
+              <Button size="sm" variant="outline" onClick={stopCamera} className="h-9 rounded-xl text-xs">
+                Cancel
+              </Button>
+              <Button
+                size="sm"
+                disabled={Boolean(cameraError)}
+                onClick={snapLivePhoto}
+                className="h-9 rounded-xl bg-emerald-700 px-4 text-xs font-semibold text-white hover:bg-emerald-800"
+              >
+                <Camera className="h-4 w-4" />
+                Capture Live Photo
+              </Button>
+            </div>
+          </div>
         </div>
       )}
 
