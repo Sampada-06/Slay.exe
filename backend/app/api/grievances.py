@@ -209,6 +209,18 @@ def _serialize_grievance(g: Grievance, db: Session) -> dict[str, Any]:
         "policy_rule": g.policy_rule,
         "incident_id": g.incident_id,
         "incident_code": incident_code,
+        **(lambda _wd: {"worker_status": _wd[0].status, "worker_name": _wd[1]} if _wd else {"worker_status": None, "worker_name": None})(
+            db.execute(
+                select(__import__("backend.app.models.models", fromlist=["WorkerDispatch"]).WorkerDispatch, __import__("backend.app.models.models", fromlist=["FieldWorker"]).FieldWorker.name)
+                .join(
+                    __import__("backend.app.models.models", fromlist=["FieldWorker"]).FieldWorker,
+                    __import__("backend.app.models.models", fromlist=["WorkerDispatch"]).WorkerDispatch.worker_id
+                    == __import__("backend.app.models.models", fromlist=["FieldWorker"]).FieldWorker.id,
+                )
+                .where(__import__("backend.app.models.models", fromlist=["WorkerDispatch"]).WorkerDispatch.grievance_id == g.id)
+                .order_by(__import__("backend.app.models.models", fromlist=["WorkerDispatch"]).WorkerDispatch.attempt_number.desc())
+            ).first()
+        ),
         "sla_days": g.sla_days,
         "sla_deadline": g.sla_deadline.isoformat() if g.sla_deadline else None,
         "breach_risk_score": g.breach_risk_score,
@@ -397,6 +409,23 @@ def create_grievance(
     db.commit()
     db.refresh(grievance)
 
+    def _bg_auto_dispatch(gid: int) -> None:
+        from backend.app.services.worker_dispatch import auto_offer_worker
+
+        with SessionLocal() as bg_db:
+            g_bg = bg_db.get(Grievance, gid)
+            if (
+                g_bg
+                and g_bg.department_id
+                and not g_bg.sensitive
+                and not g_bg.identity_hiding
+                and g_bg.status not in {"RESOLVED", "CLOSED"}
+            ):
+                try:
+                    auto_offer_worker(bg_db, g_bg)
+                except Exception:
+                    pass
+
     def _bg_send_confirm(gid: int) -> None:
         with SessionLocal() as bg_db:
             g_bg = bg_db.get(Grievance, gid)
@@ -406,6 +435,7 @@ def create_grievance(
     if body.run_async:
         def _bg_run_and_email(gid: int, pop: str | None) -> None:
             _run_pipeline_in_background(gid, pop)
+            _bg_auto_dispatch(gid)
             _bg_send_confirm(gid)
 
         background_tasks.add_task(_bg_run_and_email, grievance.id, body.affected_population)
@@ -418,6 +448,8 @@ def create_grievance(
         run_intake_in_pipeline=body.run_intake_in_pipeline,
         send_webhook_http=False,
     )
+    db.refresh(grievance)
+    _bg_auto_dispatch(grievance.id)
     db.refresh(grievance)
     if grievance.citizen_email:
         background_tasks.add_task(_bg_send_confirm, grievance.id)

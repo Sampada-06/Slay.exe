@@ -112,6 +112,8 @@ export interface GrievanceItem {
   policy_rule: string | null;
   incident_id: number | null;
   incident_code: string | null;
+  worker_status?: string | null;
+  worker_name?: string | null;
   sla_days: number | null;
   sla_deadline: string | null;
   breach_risk_score: number | null;
@@ -747,10 +749,20 @@ export const api = {
       { method: "POST" }
     );
   },
-  completeDispatch(dispatchId: number) {
+  completeDispatch(dispatchId: number, resolution_note?: string) {
     return request<{ status: string; message: string }>(`/api/dispatches/${dispatchId}/complete`, {
       method: "POST",
+      body: JSON.stringify({ resolution_note: resolution_note || null }),
     });
+  },
+  sendBackToWorker(code: string, reason: string) {
+    return request<{ status: string; message?: string; dispatch?: { message: string } }>(
+      `/api/grievances/${encodeURIComponent(code)}/send-back-to-worker`,
+      {
+        method: "POST",
+        body: JSON.stringify({ reason }),
+      }
+    );
   },
   getMyWorkerPortal() {
     return request<{

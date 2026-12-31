@@ -1476,6 +1476,16 @@ export function CitizenPortal({ lang, userEmail }: CitizenPortalProps) {
                               Duplicate group · {g.incident_code}
                             </span>
                           )}
+                          {g.worker_status === "OFFERED" && (
+                            <span className="inline-flex shrink-0 items-center rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800 ring-1 ring-amber-200/70">
+                              Worker assignment in progress
+                            </span>
+                          )}
+                          {g.worker_status === "ACCEPTED" && (
+                            <span className="inline-flex shrink-0 items-center rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 ring-1 ring-emerald-200/70">
+                              Worker assigned{g.worker_name ? `: ${g.worker_name}` : ""}
+                            </span>
+                          )}
                         </span>
                         <span className="inline-flex items-center gap-1 font-semibold text-indigo-700">
                           {isExpanded ? "Hide details" : "View details"}

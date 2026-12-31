@@ -245,6 +245,22 @@ def accept_offer(db: Session, dispatch: WorkerDispatch) -> dict[str, Any]:
     dispatch.responded_at = now
     if worker is not None:
         worker.status = "BUSY"
+
+    grievance = db.get(Grievance, dispatch.grievance_id)
+    if grievance is not None and grievance.status in {"SUBMITTED", "VALIDATION_PENDING", "ASSIGNED", "REOPENED", "ESCALATED"}:
+        from backend.app.agents.action import transition_grievance_status
+
+        try:
+            transition_grievance_status(
+                db,
+                grievance,
+                "IN_PROGRESS",
+                actor=f"worker:{worker.id if worker else 'unknown'}",
+                reason=f"Field worker {worker.name if worker else ''} accepted the task and started work.",
+            )
+        except Exception:
+            pass
+
     _log_dispatch_audit(
         db,
         dispatch.grievance_id,

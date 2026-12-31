@@ -2791,6 +2791,33 @@ export function OfficerDashboard({ lang, user, activeNav, onNavigate }: OfficerD
                         </p>
                       )}
 
+                      {!isAdmin && verifications.length > 0 && (
+                        <div className="flex flex-wrap justify-end gap-2 pt-1">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={async () => {
+                              try {
+                                const r = await api.sendBackToWorker(
+                                  detail.grievance.grievance_code,
+                                  "Officer review requested re-work / clearer proof photos."
+                                );
+                                await Promise.all([loadDetail(detail.grievance.grievance_code), loadCore()]);
+                                setToast({
+                                  kind: "success",
+                                  text: r.dispatch?.message || "Sent back to field worker.",
+                                });
+                              } catch {
+                                setToast({ kind: "error", text: "Could not send back to worker." });
+                              }
+                            }}
+                            className="h-8 rounded-lg border-red-200 bg-red-50 text-xs font-semibold text-red-800 hover:bg-red-100"
+                          >
+                            Send Back to Worker
+                          </Button>
+                        </div>
+                      )}
+
                       {verifications.length > 0 && (
                         <div className="space-y-2 pt-1">
                           {verifications.map((v) => (

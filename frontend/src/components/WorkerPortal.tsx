@@ -48,6 +48,7 @@ export function WorkerPortal() {
   const [beforePhotos, setBeforePhotos] = useState<Record<string, { filename: string; data_url: string } | null>>({});
   const [pickedBefore, setPickedBefore] = useState<Record<number, { name: string; dataUrl: string }>>({});
   const [pickedAfter, setPickedAfter] = useState<Record<number, { name: string; dataUrl: string }>>({});
+  const [workNotes, setWorkNotes] = useState<Record<number, string>>({});
 
   async function loadPortal() {
     setLoading(true);
@@ -352,6 +353,22 @@ export function WorkerPortal() {
                     </div>
                   </div>
 
+                  {/* Worker Resolution Note / Work Description */}
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-slate-700">
+                      Work Description / Note (what you fixed)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={workNotes[j.dispatch_id] || ""}
+                      onChange={(e) =>
+                        setWorkNotes((prev) => ({ ...prev, [j.dispatch_id]: e.target.value }))
+                      }
+                      placeholder="e.g. Cleared garbage pile, sanitized roadside area, and disposed at dumping yard."
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-900 focus:border-emerald-600 focus:bg-white focus:outline-none"
+                    />
+                  </div>
+
                   <div className="flex flex-wrap justify-end gap-2 pt-1">
                     <Button
                       size="sm"
@@ -368,7 +385,7 @@ export function WorkerPortal() {
                             before_filename: bName,
                             after_filename: ownAfter.name,
                           });
-                          await api.completeDispatch(j.dispatch_id);
+                          await api.completeDispatch(j.dispatch_id, workNotes[j.dispatch_id]?.trim() || undefined);
                           setToast({
                             kind: "success",
                             text: "Proof submitted! AI checked your photos & marked your job complete.",

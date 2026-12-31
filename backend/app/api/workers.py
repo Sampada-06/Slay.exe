@@ -315,9 +315,18 @@ def api_timeout_offer(
     return advance_or_decline_offer(db, d, reason="TIMED_OUT")
 
 
+class CompleteDispatchRequest(BaseModel):
+    resolution_note: str | None = Field(default=None, max_length=2000)
+
+
+class SendBackRequest(BaseModel):
+    reason: str = Field(default="Proof incomplete — please re-visit and upload clearer photos.", max_length=500)
+
+
 @router.post("/dispatches/{dispatch_id}/complete")
 def api_complete_dispatch(
     dispatch_id: int,
+    body: CompleteDispatchRequest | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -330,4 +339,80 @@ def api_complete_dispatch(
         w = db.get(FieldWorker, d.worker_id)
         if w is None or w.mobile != current_user.mobile:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not your assigned job")
-    return complete_dispatch(db, d)
+
+    res = complete_dispatch(db, d)
+    g = db.get(Grievance, d.grievance_id)
+    if g is not None:
+        note = (body.resolution_note or "").strip() if body else ""
+        if note:
+            g.resolution_text = note
+
+        # If non-sensitive AND AI anti-spoofing verdict is PLAUSIBLE_FOR_REVIEW, move directly to RESOLUTION_SUBMITTED for citizen check!
+        latest_ver = (
+            db.execute(
+                select(FieldVerification)
+                .where(FieldVerification.grievance_id == g.id)
+                .order_by(FieldVerification.created_at.desc())
+            )
+            .scalars()
+            .first()
+        )
+        if (
+            not g.sensitive
+            and not g.identity_hiding
+            and latest_ver is not None
+            and latest_ver.verdict == "PLAUSIBLE_FOR_REVIEW"
+            and g.status in {"ASSIGNED", "IN_PROGRESS", "REOPENED", "ESCALATED"}
+        ):
+            from backend.app.agents.action import transition_grievance_status
+
+            try:
+                transition_grievance_status(
+                    db,
+                    g,
+                    "RESOLUTION_SUBMITTED",
+                    actor="AI_SYSTEM",
+                    reason="Worker proof passed automated checks; submitted for citizen confirmation.",
+                )
+            except Exception:
+                pass
+            if g.citizen_email:
+                send_status_update_email(
+                    db,
+                    g,
+                    event_label="Work completed — please confirm or dispute",
+                    note=note or "Field worker uploaded repair proof. Please log in to confirm or dispute.",
+                )
+        db.commit()
+    return res
+
+
+@router.post("/grievances/{grievance_code}/send-back-to-worker")
+def send_back_to_worker(
+    grievance_code: str,
+    body: SendBackRequest | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Officer/Admin: send an unsatisfactory/incomplete repair back to the department field worker queue."""
+    if current_user.role not in {"officer", "admin"}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Officer or Admin role required")
+    g = db.execute(select(Grievance).where(Grievance.grievance_code == grievance_code)).scalar_one_or_none()
+    if g is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Grievance not found")
+    if current_user.role == "officer" and g.department_id != current_user.department_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+
+    reason = (body.reason if body else "Proof incomplete — please re-visit and re-upload.").strip()
+    from backend.app.agents.action import transition_grievance_status
+
+    if g.status in {"RESOLUTION_SUBMITTED", "ASSIGNED", "ESCALATED", "REOPENED"}:
+        try:
+            transition_grievance_status(
+                db, g, "IN_PROGRESS", actor=f"user:{current_user.id}", reason=f"Sent back to worker: {reason}"
+            )
+        except Exception:
+            pass
+    db.commit()
+    offer = auto_offer_worker(db, g, timeout_seconds=DEFAULT_OFFER_TIMEOUT_SECONDS)
+    return {"status": "SENT_BACK", "reason": reason, "dispatch": offer}
