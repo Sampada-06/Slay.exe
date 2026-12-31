@@ -84,8 +84,54 @@ export function WorkerPortal() {
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [liveGps, setLiveGps] = useState<{ lat: number; lon: number; accuracy?: number } | null>(null);
   const [gpsStatus, setGpsStatus] = useState<"idle" | "locating" | "locked" | "error">("idle");
+  const [gpsError, setGpsError] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+
+  function acquireGps() {
+    if (typeof navigator === "undefined" || !navigator.geolocation) {
+      setGpsStatus("error");
+      setGpsError("Geolocation not supported on this device");
+      return;
+    }
+    setGpsStatus("locating");
+    setGpsError(null);
+
+    const onSuccess = (pos: GeolocationPosition) => {
+      setLiveGps({
+        lat: Number(pos.coords.latitude.toFixed(6)),
+        lon: Number(pos.coords.longitude.toFixed(6)),
+        accuracy: Math.round(pos.coords.accuracy),
+      });
+      setGpsStatus("locked");
+      setGpsError(null);
+    };
+
+    navigator.geolocation.getCurrentPosition(
+      onSuccess,
+      (err) => {
+        if (err.code === err.PERMISSION_DENIED) {
+          setGpsStatus("error");
+          setGpsError("Location blocked — allow permission in browser");
+          return;
+        }
+        // Fallback to network / Wi-Fi location (works indoors & on laptops)
+        navigator.geolocation.getCurrentPosition(
+          onSuccess,
+          (err2) => {
+            setGpsStatus("error");
+            setGpsError(
+              err2.code === err2.PERMISSION_DENIED
+                ? "Location blocked — allow permission in browser"
+                : "Could not get GPS fix — move outdoors or tap Retry"
+            );
+          },
+          { enableHighAccuracy: false, timeout: 12000, maximumAge: 60000 }
+        );
+      },
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 5000 }
+    );
+  }
 
   function stopCamera() {
     if (streamRef.current) {
@@ -96,32 +142,14 @@ export function WorkerPortal() {
     setCameraError(null);
     setLiveGps(null);
     setGpsStatus("idle");
+    setGpsError(null);
   }
 
   async function openLiveCamera(target: CameraTarget) {
     setCameraTarget(target);
     setCameraError(null);
     setLiveGps(null);
-    setGpsStatus("locating");
-
-    if (typeof navigator !== "undefined" && navigator.geolocation) {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          setLiveGps({
-            lat: Number(pos.coords.latitude.toFixed(6)),
-            lon: Number(pos.coords.longitude.toFixed(6)),
-            accuracy: Math.round(pos.coords.accuracy),
-          });
-          setGpsStatus("locked");
-        },
-        () => {
-          setGpsStatus("error");
-        },
-        { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
-      );
-    } else {
-      setGpsStatus("error");
-    }
+    acquireGps();
 
     try {
       if (!navigator.mediaDevices?.getUserMedia) {
@@ -752,7 +780,7 @@ export function WorkerPortal() {
               </button>
             </div>
 
-            <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 text-[11px]">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 text-[11px]">
               <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
                 <MapPin className="h-3.5 w-3.5 text-teal-700" />
                 Live GPS
@@ -765,7 +793,16 @@ export function WorkerPortal() {
               ) : gpsStatus === "locating" ? (
                 <span className="text-amber-700">Getting GPS location...</span>
               ) : (
-                <span className="text-amber-700">GPS unavailable (photo still stamped)</span>
+                <div className="flex items-center gap-2">
+                  <span className="text-amber-700">{gpsError || "GPS unavailable"}</span>
+                  <button
+                    type="button"
+                    onClick={acquireGps}
+                    className="rounded-md bg-white px-2 py-0.5 font-semibold text-teal-800 ring-1 ring-teal-300 hover:bg-teal-50"
+                  >
+                    Retry GPS
+                  </button>
+                </div>
               )}
             </div>
 
